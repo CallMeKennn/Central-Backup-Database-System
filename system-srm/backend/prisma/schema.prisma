@@ -1,0 +1,153 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum DbEngine {
+  POSTGRESQL
+  MYSQL
+  MONGODB
+
+  @@map("db_engine")
+}
+
+enum Environment {
+  PROD
+  UAT
+  STAGING
+  DEV
+
+  @@map("environment")
+}
+
+enum RuntimeType {
+  SYSTEMD
+  CONTAINER
+
+  @@map("runtime_type")
+}
+
+enum DbStatus {
+  UP
+  DOWN
+  WARNING
+  UNKNOWN
+
+  @@map("db_status")
+}
+
+enum BackupStatus {
+  QUEUED
+  RUNNING
+  SUCCESS
+  FAILED
+  CANCELED
+
+  @@map("backup_status")
+}
+
+enum BackupType {
+  FULL
+  INCREMENTAL
+  DIFFERENTIAL
+
+  @@map("backup_type")
+}
+
+model DatabaseInstance {
+  id             String              @id @default(cuid())
+  name           String
+  project        String
+  environment    Environment
+  engine         DbEngine
+  host           String
+  port           Int
+  databaseName   String              @map("database_name")
+  runtime        RuntimeType         @map("runtime_type")
+  status         DbStatus            @default(UNKNOWN)
+  secretRef      String?             @map("secret_ref")
+  credentialRef  String?             @unique @map("credential_ref")
+  credential     DatabaseCredential? @relation(fields: [credentialRef], references: [id], onDelete: SetNull)
+  lastTestedAt   DateTime?           @map("last_tested_at") @db.Timestamptz(6)
+  lastTestResult String?             @map("last_test_result")
+  createdAt      DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime            @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  jobs           BackupJob[]
+  schedules      BackupSchedule[]
+
+  @@index([environment, project])
+  @@map("db_connections")
+}
+
+model DatabaseCredential {
+  id                        String            @id @default(cuid())
+  connectionStringEncrypted String            @map("ciphertext")
+  createdAt                 DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  connection                DatabaseInstance?
+
+  @@map("database_credentials")
+}
+
+model BackupJob {
+  id                  String               @id @default(cuid())
+  databaseId          String               @map("connection_id")
+  database            DatabaseInstance     @relation(fields: [databaseId], references: [id], onDelete: Restrict)
+  planId              String?              @map("plan_id")
+  plan                BackupSchedule?      @relation(fields: [planId], references: [id], onDelete: SetNull)
+  status              BackupStatus         @default(QUEUED)
+  backupType          BackupType           @default(FULL) @map("backup_type")
+  progress            Int                  @default(0)
+  currentStep         String?              @map("current_step")
+  filePath            String?              @map("file_path")
+  fileSizeBytes       BigInt?              @map("file_size_bytes")
+  checksum            String?
+  startedAt           DateTime?            @map("started_at") @db.Timestamptz(6)
+  finishedAt          DateTime?            @map("finished_at") @db.Timestamptz(6)
+  errorMessage        String?              @map("error_message")
+  createdAt           DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  verificationReports VerificationReport[]
+
+  @@index([status, createdAt])
+  @@map("backup_jobs")
+}
+
+model BackupSchedule {
+  id            String           @id @default(cuid())
+  name          String
+  databaseId    String           @map("connection_id")
+  database      DatabaseInstance @relation(fields: [databaseId], references: [id], onDelete: Cascade)
+  cron          String           @map("schedule_cron")
+  timezone      String           @default("UTC")
+  backupType    BackupType       @default(FULL) @map("backup_type")
+  retentionDays Int              @default(30) @map("retention_days")
+  storageTarget String?          @map("storage_target")
+  enabled       Boolean          @default(true)
+  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  jobs          BackupJob[]
+
+  @@index([databaseId, enabled])
+  @@map("backup_plans")
+}
+
+model VerificationReport {
+  id                String    @id @default(cuid())
+  backupJobId       String    @map("backup_job_id")
+  backupJob         BackupJob @relation(fields: [backupJobId], references: [id], onDelete: Cascade)
+  fileExists        Boolean   @default(false) @map("file_exists")
+  fileSizeValid     Boolean   @default(false) @map("file_size_valid")
+  checksumValid     Boolean   @default(false) @map("checksum_valid")
+  restoreTest       Boolean   @default(false) @map("restore_test")
+  tableCountCheck   Boolean?  @map("table_count_check")
+  recordCountCheck  Boolean?  @map("record_count_check")
+  randomRecordCheck Boolean?  @map("random_record_check")
+  details           Json?     @db.JsonB
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([backupJobId])
+  @@map("verification_reports")
+}

@@ -1,0 +1,230 @@
+import "dotenv/config";
+import Fastify from "fastify";
+
+import { config } from "./config/env.js";
+import { metadataPool, checkMetadataConnection } from "./metadata/db.js";
+import { findAllConnections } from "./metadata/connection.repository.js";
+import {
+  findConnectionById,
+  upsertBackupSchedule,
+  listBackupSchedules,
+} from "./metadata/backup-schedule.repository.js";
+import { startPlannerWorker } from "./planner/planner.worker.js";
+
+const app = Fastify({
+  logger: true,
+});
+
+function verifyBearerToken(request, reply) {
+  const authHeader = request.headers.authorization ?? "";
+  const [scheme, token] = authHeader.split(" ");
+
+  if (scheme !== "Bearer" || !token) {
+    reply.code(401).send({ error: "Missing or invalid Authorization header" });
+    return false;
+  }
+
+  const expected = Buffer.from(config.orchestratorApiToken);
+  const actual = Buffer.from(token);
+
+  if (
+    expected.length !== actual.length ||
+    !crypto.timingSafeEqual(expected, actual)
+  ) {
+    reply.code(403).send({ error: "Invalid orchestrator token" });
+    return false;
+  }
+
+  return true;
+}
+
+function normalizeSchedulePayload(body = {}) {
+  console.log("normalizeSchedulePayload", body);
+  return {
+    id: body.id ?? body.scheduleId ?? null,
+    name: body.name,
+    connection_id:
+      body.connection_id ??
+      body.connectionId ??
+      body.databaseId ??
+      body.database?.id,
+    schedule_cron: body.schedule_cron ?? body.scheduleCron ?? body.cron,
+    timezone: body.timezone ?? "UTC",
+    backup_type: (body.backup_type ?? body.backupType ?? "FULL").toUpperCase(),
+    retention_days: Number(body.retention_days ?? body.retentionDays ?? 30),
+    storage_target: body.storage_target ?? body.storageTarget ?? null,
+    enabled: body.enabled ?? true,
+  };
+}
+
+app.get("/health", async () => {
+  return {
+    service: "system-srm-control-plane",
+    status: "healthy",
+    environment: process.env.NODE_ENV ?? "development",
+    timestamp: new Date().toISOString(),
+  };
+});
+
+app.get("/health/metadata", async (request, reply) => {
+  try {
+    await checkMetadataConnection();
+
+    return {
+      service: "metadata-postgresql",
+      status: "connected",
+      timestamp: new Date().toISOString(),
+    };
+  } catch (error) {
+    app.log.error(error);
+
+    reply.code(503);
+
+    return {
+      service: "metadata-postgresql",
+      status: "disconnected",
+      error: "Cannot connect to Metadata PostgreSQL",
+    };
+  }
+});
+
+app.get("/internal/metadata/backup-plans", async (request, reply) => {
+  try {
+    const plans = await findEnabledBackupPlans();
+
+    return {
+      count: plans.length,
+      data: plans,
+    };
+  } catch (error) {
+    app.log.error(error);
+
+    reply.code(500);
+
+    return {
+      error: "Failed to read backup plans",
+    };
+  }
+});
+
+app.get("/internal/planner/preview", async (request, reply) => {
+  try {
+    const plans = await findEnabledBackupPlans();
+
+    const preview = previewBackupPlans(plans, new Date());
+
+    return {
+      generated_at: new Date().toISOString(),
+      count: preview.length,
+      eligible_count: preview.filter((plan) => plan.eligible).length,
+      data: preview,
+    };
+  } catch (error) {
+    app.log.error(error);
+
+    reply.code(500);
+
+    return {
+      error: "Failed to preview backup plans",
+    };
+  }
+});
+
+app.get("/internal/metadata/connections", async (request, reply) => {
+  try {
+    const connections = await findAllConnections();
+
+    return {
+      count: connections.length,
+      data: connections,
+    };
+  } catch (error) {
+    app.log.error(error);
+
+    reply.code(500);
+
+    return {
+      error: "Failed to read database connections",
+    };
+  }
+});
+
+app.get("/api/schedules", async (request, reply) => {
+  // if (!(await verifyBearerToken(request, reply))) return;
+
+  try {
+    const schedules = await listBackupSchedules();
+    return {
+      count: schedules.length,
+      data: schedules,
+    };
+  } catch (error) {
+    app.log.error(error);
+    reply.code(500);
+    return { error: "Failed to list schedules" };
+  }
+});
+
+app.post("/api/schedules", async (request, reply) => {
+  // if (!(await verifyBearerToken(request, reply))) return;
+
+  try {
+    const normalized = normalizeSchedulePayload(request.body);
+
+    if (
+      !normalized.name ||
+      !normalized.connection_id ||
+      !normalized.schedule_cron
+    ) {
+      reply.code(400);
+      return {
+        error:
+          "Missing required fields: name, connection_id (or databaseId), schedule_cron (or cron)",
+      };
+    }
+
+    const connection = await findConnectionById(normalized.connection_id);
+    if (!connection) {
+      reply.code(404);
+      return {
+        error: `Database connection not found: ${normalized.connection_id}`,
+      };
+    }
+
+    const saved = await upsertBackupSchedule(normalized);
+
+    reply.code(201);
+    return {
+      accepted: true,
+      data: saved,
+    };
+  } catch (error) {
+    app.log.error(error);
+    reply.code(500);
+    return { error: "Failed to save schedule in control plane" };
+  }
+});
+
+app.get("/", async () => {
+  return {
+    name: "System-SRM Control Plane",
+    version: "0.1.0",
+    modules: ["planner", "scheduler", "dispatcher"],
+  };
+});
+
+app.addHook("onClose", async () => {
+  await metadataPool.end();
+});
+
+try {
+  startPlannerWorker();
+  await app.listen({
+    port: config.port,
+    host: "0.0.0.0",
+  });
+} catch (error) {
+  app.log.error(error);
+  await metadataPool.end();
+  process.exit(1);
+}
