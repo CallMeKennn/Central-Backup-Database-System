@@ -10,10 +10,15 @@ import {
   listBackupSchedules,
 } from "./metadata/backup-schedule.repository.js";
 import { startPlannerWorker } from "./planner/planner.worker.js";
+import { initializeOutbox } from "./dispatcher/outbox/outbox.service.js";
+import { startSchedulerWorker } from "./scheduler/scheduler.worker.js";
 
 const app = Fastify({
   logger: true,
 });
+
+let plannerTimer;
+let schedulerTimer;
 
 function verifyBearerToken(request, reply) {
   const authHeader = request.headers.authorization ?? "";
@@ -214,17 +219,44 @@ app.get("/", async () => {
 });
 
 app.addHook("onClose", async () => {
+  if (plannerTimer) {
+    clearInterval(plannerTimer);
+  }
+
+  if (schedulerTimer) {
+    clearInterval(schedulerTimer);
+  }
+
   await metadataPool.end();
 });
 
 try {
-  startPlannerWorker();
+  // 1. Tạo các thư mục Outbox nếu chưa tồn tại.
+  await initializeOutbox();
+
+  // 2. Khởi động Planner.
+  plannerTimer = startPlannerWorker();
+
+  // 3. Khởi động Scheduler.
+  schedulerTimer = startSchedulerWorker();
+
+  // 4. Khởi động HTTP Server.
   await app.listen({
     port: config.port,
     host: "0.0.0.0",
   });
 } catch (error) {
   app.log.error(error);
+
+  if (plannerTimer) {
+    clearInterval(plannerTimer);
+  }
+
+  if (schedulerTimer) {
+    clearInterval(schedulerTimer);
+  }
+
   await metadataPool.end();
+
   process.exit(1);
 }
