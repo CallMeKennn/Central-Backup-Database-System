@@ -44,6 +44,7 @@ jobsRouter.get("/", async (req: any, res: any, next: any) => {
 });
 jobsRouter.post("/", async (req: any, res: any, next: any) => {
   try {
+    console.log("Received job request:", req.body);
     const { databaseId, backupType } = jobSchema.parse(req.body);
     const db = await prisma.databaseInstance.findUnique({
       where: { id: databaseId },
@@ -58,7 +59,9 @@ jobsRouter.post("/", async (req: any, res: any, next: any) => {
       data: { databaseId, backupType, status: "QUEUED" },
     });
     try {
-      await orchestratorRequest("/api/backup-jobs", {
+      const orchestratorResponse = await orchestratorRequest<{
+        accepted?: boolean;
+      }>("/api/backup-jobs", {
         method: "POST",
         body: JSON.stringify({
           jobId: job.id,
@@ -77,6 +80,9 @@ jobsRouter.post("/", async (req: any, res: any, next: any) => {
           backupType,
         }),
       });
+      if (orchestratorResponse?.accepted !== true) {
+        throw new Error("Control Plane did not accept the backup job");
+      }
       res.status(202).json(job);
     } catch (error) {
       const reason =
