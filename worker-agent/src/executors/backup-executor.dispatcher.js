@@ -1,11 +1,11 @@
 import { executePostgresBackup } from "./postgresql.executor.js";
-// import { executeMongoBackup } from "./mongodb.executor.js";
-// import { executeMySQLBackup } from "./mysql.executor.js";
+import { executeMongoBackup } from "./mongodb.executor.js";
+import { executeMySQLBackup } from "./mysql.executor.js";
 
 const EXECUTORS = {
   POSTGRESQL: executePostgresBackup,
-//   MONGODB: executeMongoBackup,
-//   MYSQL: executeMySQLBackup,
+  MONGODB: executeMongoBackup,
+  MYSQL: executeMySQLBackup,
 };
 
 export async function executeBackup(connection, options) {
@@ -16,9 +16,7 @@ export async function executeBackup(connection, options) {
   const executor = EXECUTORS[engine];
 
   if (!executor) {
-    throw new Error(
-      `Unsupported database engine: ${engine}`
-    );
+    throw new Error(`Unsupported database engine: ${engine}`);
   }
 
   return await executor(connection, options);

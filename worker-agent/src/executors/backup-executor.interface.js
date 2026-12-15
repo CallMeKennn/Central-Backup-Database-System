@@ -13,8 +13,7 @@
  * @typedef {Object} BackupOptions
  * @property {string} jobId
  * @property {string} outputDir
- * @property {string} backupFormat
- * @property {number} timeoutMs
+ * @property {number} [timeoutMs]
  */
 
 /**
@@ -22,7 +21,8 @@
  * @property {string} jobId
  * @property {string} filePath
  * @property {string} fileName
- * @property {number} fileSize
+ * @property {number} fileSizeBytes
+ * @property {string} checksum
  * @property {string} engine
  * @property {string} format
  * @property {string} completedAt

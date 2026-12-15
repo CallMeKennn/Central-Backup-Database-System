@@ -83,7 +83,6 @@ export async function handleBackupJob(payload, dbPool) {
     const backupResult = await executeBackup(connection, {
       jobId: job.id,
       outputDir: workerConfig.backup.outputDir,
-      backupFormat: "custom",
       timeoutMs: 3600000,
     });
 
