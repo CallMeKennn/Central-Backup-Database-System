@@ -52,28 +52,48 @@ export async function withDueQueuedJobs(
     const jobsResult = await client.query(
       `
       SELECT
-        id,
-        connection_id,
-        plan_id,
-        status,
-        backup_type,
-        scheduled_at,
-        trigger_type,
-        created_at
+        backup_jobs.id,
+        backup_jobs.connection_id,
+        backup_jobs.plan_id,
+        backup_jobs.batch_id,
+        backup_jobs.run_date,
+        backup_jobs.window_start,
+        backup_jobs.window_end,
+        backup_jobs.status,
+        backup_jobs.backup_type,
+        backup_jobs.scheduled_at,
+        backup_jobs.trigger_type,
+        backup_jobs.created_at,
+        db_connections.environment
       FROM backup_jobs
-      WHERE status = 'QUEUED'
+      JOIN db_connections
+        ON db_connections.id = backup_jobs.connection_id
+      WHERE backup_jobs.status = 'QUEUED'
+        AND NOT EXISTS (
+          SELECT 1
+          FROM backup_jobs AS running_job
+          WHERE running_job.connection_id = backup_jobs.connection_id
+            AND running_job.status = 'RUNNING'
+        )
         AND (
-          trigger_type = 'MANUAL'
+          backup_jobs.trigger_type = 'MANUAL'
           OR (
-            trigger_type = 'SCHEDULED'
-            AND scheduled_at IS NOT NULL
-            AND scheduled_at <= NOW()
+            backup_jobs.trigger_type = 'SCHEDULED'
+            AND backup_jobs.scheduled_at IS NOT NULL
+            AND backup_jobs.scheduled_at <= NOW()
+            AND (
+              backup_jobs.batch_id IS NULL
+              OR (
+                backup_jobs.window_start <= NOW()
+                AND backup_jobs.window_end >= NOW()
+              )
+            )
           )
         )
       ORDER BY
         CASE
-          WHEN trigger_type = 'MANUAL' THEN created_at
-          ELSE scheduled_at
+          WHEN backup_jobs.trigger_type = 'MANUAL' THEN backup_jobs.created_at
+          ELSE backup_jobs.scheduled_at
         END ASC
       LIMIT $1
       FOR UPDATE SKIP LOCKED

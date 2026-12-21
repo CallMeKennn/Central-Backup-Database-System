@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import Fastify from "fastify";
 
 import { config } from "./config/env.js";
@@ -22,6 +23,17 @@ import {
 } from "./dispatcher/dispatcher.worker.js";
 import { closeRabbitMQ } from "./dispatcher/rabbitmq/rabbitmq.client.js";
 import { createManualBackupJob } from "./metadata/backup-job.repository.js";
+import {
+  startNotificationConsumer,
+  stopNotificationConsumer,
+} from "./notification/notification.consumer.js";
+import { startWeeklyNotificationWorker } from "./notification/weekly-notification.worker.js";
+import {
+  notificationPayloadHash,
+  sendPlanReportTelegram,
+  sendReminderTelegram,
+  sendDailySummaryTelegram,
+} from "./notification/telegram.notifier.js";
 
 const app = Fastify({
   logger: true,
@@ -29,6 +41,7 @@ const app = Fastify({
 
 let plannerTimer;
 let schedulerTimer;
+let weeklyNotificationTimer;
 
 function verifyBearerToken(request, reply) {
   const authHeader = request.headers.authorization ?? "";
@@ -42,10 +55,7 @@ function verifyBearerToken(request, reply) {
   const expected = Buffer.from(config.orchestratorApiToken);
   const actual = Buffer.from(token);
 
-  if (
-    expected.length !== actual.length ||
-    !timingSafeEqual(expected, actual)
-  ) {
+  if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
     reply.code(403).send({ error: "Invalid orchestrator token" });
     return false;
   }
@@ -79,8 +89,7 @@ function normalizeBackupJobPayload(body = {}) {
     body.connection_id ??
     body.database?.id ??
     body.database?.databaseId;
-  const backupTypeValue =
-    body.backupType ?? body.backup_type ?? "FULL";
+  const backupTypeValue = body.backupType ?? body.backup_type ?? "FULL";
   const backupType =
     typeof backupTypeValue === "string"
       ? backupTypeValue.toUpperCase()
@@ -148,6 +157,173 @@ app.get("/internal/metadata/backup-plans", async (request, reply) => {
     return {
       error: "Failed to read backup plans",
     };
+  }
+});
+
+app.post("/internal/telegram/resend", async (request, reply) => {
+  try {
+    if (!(await verifyBearerToken(request, reply))) return;
+
+    const {
+      batchId,
+      environment,
+      runDate,
+      notificationType,
+    } = request.body || {};
+    if (!batchId || !environment || !runDate || !notificationType) {
+      reply.code(400);
+      return { accepted: false, error: "Missing resend parameters" };
+    }
+
+    const batchResult = await metadataPool.query(
+      `SELECT * FROM backup_batches WHERE id = $1`,
+      [batchId],
+    );
+    if (batchResult.rowCount === 0) {
+      reply.code(404);
+      return { accepted: false, error: "Backup batch not found" };
+    }
+
+    const batch = batchResult.rows[0];
+    const itemsResult = await metadataPool.query(
+      `
+      SELECT
+        item.database_id,
+        item.backup_type,
+        item.status,
+        item.estimated_backup_ms,
+        item.estimated_verify_ms,
+        item.actual_duration_ms,
+        item.verification_status,
+        item.storage_bucket,
+        db.database_name,
+        db.environment
+      FROM backup_batch_items item
+      JOIN db_connections db ON db.id = item.database_id
+      WHERE item.batch_id = $1
+      ORDER BY db.database_name ASC
+      `,
+      [batchId],
+    );
+
+    const rows = itemsResult.rows;
+    let payload;
+    let messageId;
+
+    if (notificationType === "PLAN_REPORT") {
+      payload = {
+        environment: batch.environment,
+        run_date: batch.run_date,
+        backup_type: batch.backup_type,
+        status: batch.status,
+        window_start: batch.window_start,
+        window_end: batch.window_end,
+        items: rows.map((item) => ({
+          database_name: item.database_name,
+          environment: item.environment,
+          backup_type: item.backup_type,
+          target_date: batch.run_date,
+          storage_bucket: item.storage_bucket,
+          estimated_backup: `${Math.ceil(Number(item.estimated_backup_ms || 0) / 60000)}m`,
+          estimated_verify: `${Math.ceil(Number(item.estimated_verify_ms || 0) / 60000)}m`,
+        })),
+        total_estimated: `${rows.reduce((sum, item) => sum + Number(item.estimated_backup_ms || 0) + Number(item.estimated_verify_ms || 0), 0) / 60000}m`,
+      };
+      messageId = await sendPlanReportTelegram({
+        environment: batch.environment,
+        report: payload,
+      });
+    } else if (notificationType === "REMINDER") {
+      payload = {
+        environment: batch.environment,
+        run_date: batch.run_date,
+        backup_type: batch.backup_type,
+        status: batch.status,
+      };
+      messageId = await sendReminderTelegram({
+        environment: batch.environment,
+        batch: payload,
+      });
+    } else if (notificationType === "DAILY_SUMMARY") {
+      const summaryItems = rows.map((item) => ({
+        database_name: item.database_name,
+        status: item.status,
+        verification_status: item.verification_status,
+        actual_duration: item.actual_duration_ms
+          ? `${Math.ceil(Number(item.actual_duration_ms) / 60000)}m`
+          : "N/A",
+        storage_bucket: item.storage_bucket,
+      }));
+      payload = {
+        environment: batch.environment,
+        run_date: batch.run_date,
+        backup_type: batch.backup_type,
+        status: batch.status,
+        items: summaryItems,
+      };
+      messageId = await sendDailySummaryTelegram({
+        environment: batch.environment,
+        runDate: batch.run_date,
+        backupType: batch.backup_type,
+        items: summaryItems,
+      });
+    } else {
+      reply.code(400);
+      return { accepted: false, error: "Unsupported notification type" };
+    }
+
+    await metadataPool.query(
+      `
+      DELETE FROM telegram_notifications
+      WHERE environment = $1::config_environment
+        AND notification_type = $2::telegram_notification_type
+        AND run_date = $3::date
+      `,
+      [batch.environment, notificationType, batch.run_date],
+    );
+    await metadataPool.query(
+      `
+      INSERT INTO telegram_notifications (
+        id, environment, notification_type, run_date,
+        payload_hash, telegram_message_id, sent_at
+      )
+      VALUES (
+        $1, $2::config_environment, $3::telegram_notification_type,
+        $4::date, $5, $6, NOW()
+      )
+      `,
+      [
+        randomUUID(),
+        batch.environment,
+        notificationType,
+        batch.run_date,
+        notificationPayloadHash(payload),
+        messageId,
+      ],
+    );
+
+    if (notificationType === "PLAN_REPORT") {
+      await metadataPool.query(
+        `UPDATE backup_batches SET plan_sent_at = NOW(), updated_at = NOW() WHERE id = $1`,
+        [batchId],
+      );
+    } else if (notificationType === "REMINDER") {
+      await metadataPool.query(
+        `UPDATE backup_batches SET reminder_sent_at = NOW(), updated_at = NOW() WHERE id = $1`,
+        [batchId],
+      );
+    } else {
+      await metadataPool.query(
+        `UPDATE backup_batches SET summary_sent_at = NOW(), updated_at = NOW() WHERE id = $1`,
+        [batchId],
+      );
+    }
+
+    return { accepted: true, sent: 1, notificationType };
+  } catch (error) {
+    app.log.error(error);
+    reply.code(500);
+    return { accepted: false, error: error.message };
   }
 });
 
@@ -262,27 +438,21 @@ app.post("/api/backup-jobs", async (request, reply) => {
   ) {
     reply.code(400);
     return {
-      error:
-        "Missing or invalid fields: jobId and databaseId (or database.id)",
+      error: "Missing or invalid fields: jobId and databaseId (or database.id)",
     };
   }
 
   if (
-    !["FULL", "INCREMENTAL", "DIFFERENTIAL"].includes(
-      normalized.backupType,
-    )
+    !["FULL", "INCREMENTAL", "DIFFERENTIAL"].includes(normalized.backupType)
   ) {
     reply.code(400);
     return {
-      error:
-        "Invalid backupType. Expected FULL, INCREMENTAL or DIFFERENTIAL",
+      error: "Invalid backupType. Expected FULL, INCREMENTAL or DIFFERENTIAL",
     };
   }
 
   try {
-    const connection = await findConnectionById(
-      normalized.connectionId,
-    );
+    const connection = await findConnectionById(normalized.connectionId);
 
     if (!connection) {
       reply.code(404);
@@ -361,7 +531,12 @@ app.addHook("onClose", async () => {
     clearInterval(schedulerTimer);
   }
 
+  if (weeklyNotificationTimer) {
+    clearInterval(weeklyNotificationTimer);
+  }
+
   stopDispatcherWorker();
+  await stopNotificationConsumer();
   await closeRabbitMQ();
   await metadataPool.end();
 });
@@ -376,8 +551,14 @@ try {
   // 3. Khởi động Scheduler.
   schedulerTimer = startSchedulerWorker();
 
-  // 4. Khởi động Dispatcher.
+  // 4. Khởi động Telegram weekly scheduler.
+  weeklyNotificationTimer = startWeeklyNotificationWorker();
+
+  // 5. Khởi động Dispatcher.
   await startDispatcherWorker();
+
+  // Khi khởi động server / workers:
+  await startNotificationConsumer();
 
   // 5. Khởi động HTTP Server.
   await app.listen({
@@ -394,7 +575,11 @@ try {
   if (schedulerTimer) {
     clearInterval(schedulerTimer);
   }
-
+  if (weeklyNotificationTimer) {
+    clearInterval(weeklyNotificationTimer);
+  }
+  // Khi tắt server (graceful shutdown):
+  await stopNotificationConsumer();
   stopDispatcherWorker();
   await closeRabbitMQ();
   await metadataPool.end();

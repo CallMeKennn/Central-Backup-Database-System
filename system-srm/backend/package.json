@@ -8,7 +8,8 @@
     "dev": "nodemon src/server.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
-    "prisma:migrate:deploy": "prisma migrate deploy"
+    "prisma:migrate:deploy": "prisma migrate deploy",
+    "test": "tsx --test src/tests/config-window.test.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.8.2",

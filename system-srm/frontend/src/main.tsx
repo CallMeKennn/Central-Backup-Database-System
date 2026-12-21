@@ -8,6 +8,7 @@ import { Databases } from "./pages/Databases";
 import { BackupJobs } from "./pages/BackupJobs";
 import { Schedules } from "./pages/Schedules";
 import { Verification } from "./pages/Verification";
+import { Configuration } from "./pages/Configuration";
 import "./index.css";
 
 function App() {
@@ -26,8 +27,10 @@ function App() {
       <BackupJobs />
     ) : page === "Schedules" ? (
       <Schedules />
-    ) : (
+    ) : page === "Verification" ? (
       <Verification />
+    ) : (
+      <Configuration />
     );
   return (
     <div className="flex min-h-screen bg-[#f6f8fb] font-[Inter] text-[#182230]">

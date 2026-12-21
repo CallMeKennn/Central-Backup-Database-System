@@ -17,6 +17,10 @@ const statusSchema = z.object({
   fileSizeBytes: z.string().regex(/^\d+$/).nullable().optional(),
   checksum: z.string().max(256).nullable().optional(),
   errorMessage: z.string().max(4000).nullable().optional(),
+  storageTargetId: z.string().nullable().optional(),
+  storageBucket: z.string().max(500).nullable().optional(),
+  storageObjectKey: z.string().max(2000).nullable().optional(),
+  storageSizeBytes: z.string().regex(/^\d+$/).nullable().optional(),
 });
 jobsRouter.get("/", async (req: any, res: any, next: any) => {
   try {
@@ -34,6 +38,7 @@ jobsRouter.get("/", async (req: any, res: any, next: any) => {
         return {
           ...row,
           fileSizeBytes: row.fileSizeBytes?.toString() ?? null,
+          storageSizeBytes: row.storageSizeBytes?.toString() ?? null,
           database,
         };
       }),
@@ -50,6 +55,14 @@ jobsRouter.post("/", async (req: any, res: any, next: any) => {
       where: { id: databaseId },
     });
     if (!db) return res.status(404).json({ message: "Database not found" });
+    const running = await prisma.backupJob.count({
+      where: { databaseId, status: "RUNNING" },
+    });
+    if (running > 0) {
+      return res.status(409).json({
+        message: `A backup job is already RUNNING for database ${databaseId}.`,
+      });
+    }
     if (!db.credentialRef)
       return res.status(400).json({
         message:
@@ -119,6 +132,10 @@ jobsRouter.patch(
         fileSizeBytes?: bigint | null;
         checksum?: string | null;
         errorMessage?: string | null;
+        storageTargetId?: string | null;
+        storageBucket?: string | null;
+        storageObjectKey?: string | null;
+        storageSizeBytes?: bigint | null;
         startedAt?: Date;
         finishedAt?: Date;
       } = { status: data.status };
@@ -131,6 +148,17 @@ jobsRouter.patch(
       if (data.checksum !== undefined) update.checksum = data.checksum;
       if (data.errorMessage !== undefined)
         update.errorMessage = data.errorMessage;
+      if (data.storageTargetId !== undefined)
+        update.storageTargetId = data.storageTargetId;
+      if (data.storageBucket !== undefined)
+        update.storageBucket = data.storageBucket;
+      if (data.storageObjectKey !== undefined)
+        update.storageObjectKey = data.storageObjectKey;
+      if (data.storageSizeBytes !== undefined)
+        update.storageSizeBytes =
+          data.storageSizeBytes === null
+            ? null
+            : BigInt(data.storageSizeBytes);
       const existing = await prisma.backupJob.findUnique({
         where: { id: req.params.id },
       });

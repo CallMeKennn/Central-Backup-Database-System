@@ -1,0 +1,14 @@
+{
+  "message_id": "backup-job-cmxstocrj0005v6vc05wvsgc5",
+  "message_type": "BACKUP_JOB_REQUESTED",
+  "schema_version": 1,
+  "job": {
+    "id": "cmxstocrj0005v6vc05wvsgc5",
+    "connection_id": "cmxiq0b6d0002v600yr25oo5y",
+    "plan_id": null,
+    "backup_type": "FULL",
+    "trigger_type": "MANUAL",
+    "scheduled_at": null
+  },
+  "created_at": "2026-12-18T10:05:25.303Z"
+}

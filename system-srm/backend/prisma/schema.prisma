@@ -46,6 +46,7 @@ enum BackupStatus {
   SUCCESS
   FAILED
   CANCELED
+  SKIPPED
 
   @@map("backup_status")
 }
@@ -58,26 +59,79 @@ enum BackupType {
   @@map("backup_type")
 }
 
+enum ConfigEnvironment {
+  UAT
+  PROD
+
+  @@map("config_environment")
+}
+
+enum ComponentType {
+  PLANNER
+  WORKER
+
+  @@map("component_type")
+}
+
+enum ConfigAction {
+  CREATE
+  UPDATE
+  DELETE
+
+  @@map("config_action")
+}
+
+enum BackupBatchStatus {
+  PLANNED
+  READY
+  RUNNING
+  COMPLETED
+  SKIPPED
+  FAILED
+
+  @@map("backup_batch_status")
+}
+
+enum TelegramNotificationType {
+  PLAN_REPORT
+  REMINDER
+  DAILY_SUMMARY
+
+  @@map("telegram_notification_type")
+}
+
+enum VerificationStatus {
+  PENDING
+  PASSED
+  FAILED
+  SKIPPED
+
+  @@map("verification_status")
+}
+
 model DatabaseInstance {
-  id             String              @id @default(cuid())
-  name           String
-  project        String
-  environment    Environment
-  engine         DbEngine
-  host           String
-  port           Int
-  databaseName   String              @map("database_name")
-  runtime        RuntimeType         @map("runtime_type")
-  status         DbStatus            @default(UNKNOWN)
-  secretRef      String?             @map("secret_ref")
-  credentialRef  String?             @unique @map("credential_ref")
-  credential     DatabaseCredential? @relation(fields: [credentialRef], references: [id], onDelete: SetNull)
-  lastTestedAt   DateTime?           @map("last_tested_at") @db.Timestamptz(6)
-  lastTestResult String?             @map("last_test_result")
-  createdAt      DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt      DateTime            @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  jobs           BackupJob[]
-  schedules      BackupSchedule[]
+  id                String                   @id @default(cuid())
+  name              String
+  project           String
+  environment       Environment
+  engine            DbEngine
+  host              String
+  port              Int
+  databaseName      String                   @map("database_name")
+  runtime           RuntimeType              @map("runtime_type")
+  status            DbStatus                 @default(UNKNOWN)
+  secretRef         String?                  @map("secret_ref")
+  credentialRef     String?                  @unique @map("credential_ref")
+  credential        DatabaseCredential?      @relation(fields: [credentialRef], references: [id], onDelete: SetNull)
+  lastTestedAt      DateTime?                @map("last_tested_at") @db.Timestamptz(6)
+  lastTestResult    String?                  @map("last_test_result")
+  createdAt         DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime                 @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  jobs              BackupJob[]
+  schedules         BackupSchedule[]
+  durationEstimates BackupDurationEstimate[]
+  batchItems        BackupBatchItem[]
+  policyDatabases   SchedulePolicyDatabase[]
 
   @@index([environment, project])
   @@map("db_connections")
@@ -98,8 +152,14 @@ model BackupJob {
   database            DatabaseInstance     @relation(fields: [databaseId], references: [id], onDelete: Restrict)
   planId              String?              @map("plan_id")
   plan                BackupSchedule?      @relation(fields: [planId], references: [id], onDelete: SetNull)
+  batchId             String?              @map("batch_id")
+  batch               BackupBatch?         @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  runDate             DateTime?            @map("run_date") @db.Date
+  windowStart         DateTime?            @map("window_start") @db.Timestamptz(6)
+  windowEnd           DateTime?            @map("window_end") @db.Timestamptz(6)
   status              BackupStatus         @default(QUEUED)
   backupType          BackupType           @default(FULL) @map("backup_type")
+  verificationStatus  VerificationStatus   @default(PENDING) @map("verification_status")
   triggerType         String               @default("MANUAL") @map("trigger_type")
   scheduledAt         DateTime?            @map("scheduled_at") @db.Timestamptz(6)
   progress            Int                  @default(0)
@@ -114,9 +174,15 @@ model BackupJob {
   startedAt           DateTime?            @map("started_at") @db.Timestamptz(6)
   finishedAt          DateTime?            @map("finished_at") @db.Timestamptz(6)
   errorMessage        String?              @map("error_message")
+  storageTargetId     String?              @map("storage_target_id")
+  storageTarget       StorageTarget?       @relation(fields: [storageTargetId], references: [id], onDelete: SetNull)
+  storageBucket       String?              @map("storage_bucket")
+  storageObjectKey    String?              @map("storage_object_key")
+  storageSizeBytes    BigInt?              @map("storage_size_bytes")
   createdAt           DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
   verificationReports VerificationReport[]
 
+  @@unique([batchId, databaseId])
   @@index([status, createdAt])
   @@map("backup_jobs")
 }
@@ -144,6 +210,7 @@ model VerificationReport {
   id                String    @id @default(cuid())
   backupJobId       String    @map("backup_job_id")
   backupJob         BackupJob @relation(fields: [backupJobId], references: [id], onDelete: Cascade)
+  verificationJobId String?   @map("verification_job_id")
   fileExists        Boolean   @default(false) @map("file_exists")
   fileSizeValid     Boolean   @default(false) @map("file_size_valid")
   checksumValid     Boolean   @default(false) @map("checksum_valid")
@@ -151,9 +218,214 @@ model VerificationReport {
   tableCountCheck   Boolean?  @map("table_count_check")
   recordCountCheck  Boolean?  @map("record_count_check")
   randomRecordCheck Boolean?  @map("random_record_check")
+  status            String?
   details           Json?     @db.JsonB
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  @@index([backupJobId])
+  @@unique([backupJobId])
   @@map("verification_reports")
+}
+
+model StorageTarget {
+  id           String            @id @default(cuid())
+  code         String            @unique
+  name         String
+  environment  ConfigEnvironment
+  endpoint     String
+  port         Int
+  useSsl       Boolean           @default(true) @map("use_ssl")
+  bucket       String
+  region       String            @default("us-east-1")
+  accessKeyEnc String            @map("access_key_enc")
+  secretKeyEnc String            @map("secret_key_enc")
+  isActive     Boolean           @default(true) @map("is_active")
+  createdAt    DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  workers      WorkerAgent[]
+  jobs         BackupJob[]
+
+  @@map("storage_targets")
+}
+
+model WorkerAgent {
+  id              String            @id @default(cuid())
+  workerId        String            @unique @map("worker_id")
+  name            String
+  environment     ConfigEnvironment
+  storageTargetId String            @map("storage_target_id")
+  storageTarget   StorageTarget     @relation(fields: [storageTargetId], references: [id], onDelete: Restrict)
+  queueName       String            @map("queue_name")
+  routingKey      String            @map("routing_key")
+  prefetch        Int               @default(1)
+  configVersion   Int               @default(1) @map("config_version")
+  isEnabled       Boolean           @default(true) @map("is_enabled")
+  createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("worker_agents")
+}
+
+model SchedulePolicy {
+  id                    String                   @id @default(cuid())
+  name                  String                   @default("Chính sách mặc định")
+  componentType         ComponentType            @map("component_type")
+  componentRef          String                   @map("component_ref")
+  environment           ConfigEnvironment
+  timezone              String                   @default("Asia/Ho_Chi_Minh")
+  activeDays            String[]                 @map("active_days")
+  startTime             String                   @map("start_time")
+  endTime               String                   @map("end_time")
+  cronExpr              String?                  @map("cron_expr")
+  isEnabled             Boolean                  @default(true) @map("is_enabled")
+  mondaySkipIncremental Boolean                  @default(true) @map("monday_skip_incremental")
+  planStartTime         String                   @default("08:30") @map("plan_start_time")
+  planEndTime           String                   @default("15:00") @map("plan_end_time")
+  reportTime            String                   @default("16:00") @map("report_time")
+  reminderTime          String                   @default("23:00") @map("reminder_time")
+  saturdayPlanEndTime   String                   @default("10:00") @map("saturday_plan_end_time")
+  saturdayReportTime    String                   @default("11:00") @map("saturday_report_time")
+  weekdayExecutionEnd   String                   @default("07:00") @map("weekday_execution_end")
+  sundayExecutionEnd    String                   @default("23:59") @map("sunday_execution_end")
+  sundayFullBackup      Boolean                  @default(true) @map("sunday_full_backup")
+  sundayFullDayWindow   Boolean                  @default(true) @map("sunday_full_day_window")
+  reminderEnabled       Boolean                  @default(true) @map("reminder_enabled")
+  dailySummaryEnabled   Boolean                  @default(true) @map("daily_summary_enabled")
+  workerCountOverride   Int?                     @map("worker_count_override")
+  createdAt             DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime                 @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  databaseLinks         SchedulePolicyDatabase[]
+  batches               BackupBatch[]
+
+  @@unique([name, environment])
+  @@map("schedule_policies")
+}
+
+model SchedulePolicyDatabase {
+  policyId   String           @map("policy_id")
+  policy     SchedulePolicy   @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  databaseId String           @map("database_id")
+  database   DatabaseInstance @relation(fields: [databaseId], references: [id], onDelete: Cascade)
+  createdAt  DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@id([policyId, databaseId])
+  @@index([databaseId])
+  @@map("schedule_policy_databases")
+}
+
+model ConfigAuditLog {
+  id           String       @id @default(cuid())
+  entityType   String       @map("entity_type")
+  entityId     String       @map("entity_id")
+  action       ConfigAction
+  changedBy    String       @map("changed_by")
+  oldValueJson Json?        @map("old_value_json") @db.JsonB
+  newValueJson Json?        @map("new_value_json") @db.JsonB
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([entityType, entityId, createdAt])
+  @@map("config_audit_logs")
+}
+
+model WeeklyBackupPolicy {
+  id                    String            @id @default(cuid())
+  environment           ConfigEnvironment @unique
+  timezone              String            @default("Asia/Ho_Chi_Minh")
+  mondaySkipIncremental Boolean           @default(true) @map("monday_skip_incremental")
+  planStartTime         String            @default("08:30") @map("plan_start_time")
+  planEndTime           String            @default("15:00") @map("plan_end_time")
+  reportTime            String            @default("16:00") @map("report_time")
+  reminderTime          String            @default("23:00") @map("reminder_time")
+  saturdayPlanEndTime   String            @default("10:00") @map("saturday_plan_end_time")
+  saturdayReportTime    String            @default("11:00") @map("saturday_report_time")
+  executionStartTime    String            @default("00:00") @map("execution_start_time")
+  weekdayExecutionEnd   String            @default("07:00") @map("weekday_execution_end")
+  sundayExecutionEnd    String            @default("23:59") @map("sunday_execution_end")
+  reminderEnabled       Boolean           @default(true) @map("reminder_enabled")
+  dailySummaryEnabled   Boolean           @default(true) @map("daily_summary_enabled")
+  workerCountOverride   Int?              @map("worker_count_override")
+  createdAt             DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("weekly_backup_policies")
+}
+
+model BackupDurationEstimate {
+  id               String           @id @default(cuid())
+  databaseId       String           @map("database_id")
+  database         DatabaseInstance @relation(fields: [databaseId], references: [id], onDelete: Cascade)
+  backupType       BackupType       @map("backup_type")
+  backupDurationMs Int              @map("backup_duration_ms")
+  verifyDurationMs Int              @map("verify_duration_ms")
+  source           String           @default("HISTORY")
+  isOverride       Boolean          @default(false) @map("is_override")
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([databaseId, backupType])
+  @@index([backupType])
+  @@map("backup_duration_estimates")
+}
+
+model BackupBatch {
+  id             String            @id @default(cuid())
+  environment    ConfigEnvironment
+  policyId       String?           @map("policy_id")
+  policy         SchedulePolicy?   @relation(fields: [policyId], references: [id], onDelete: SetNull)
+  runDate        DateTime          @map("run_date") @db.Date
+  backupType     BackupType        @map("backup_type")
+  status         BackupBatchStatus @default(PLANNED)
+  windowStart    DateTime          @map("window_start") @db.Timestamptz(6)
+  windowEnd      DateTime          @map("window_end") @db.Timestamptz(6)
+  isOverride     Boolean           @default(false) @map("is_override")
+  overrideReason String?           @map("override_reason")
+  planSentAt     DateTime?         @map("plan_sent_at") @db.Timestamptz(6)
+  reminderSentAt DateTime?         @map("reminder_sent_at") @db.Timestamptz(6)
+  summarySentAt  DateTime?         @map("summary_sent_at") @db.Timestamptz(6)
+  createdBy      String            @default("planner") @map("created_by")
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+  items          BackupBatchItem[]
+  jobs           BackupJob[]
+
+  @@index([policyId, runDate, backupType])
+  @@index([runDate, backupType, status])
+  @@map("backup_batches")
+}
+
+model BackupBatchItem {
+  id                 String             @id @default(cuid())
+  batchId            String             @map("batch_id")
+  batch              BackupBatch        @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  databaseId         String             @map("database_id")
+  database           DatabaseInstance   @relation(fields: [databaseId], references: [id], onDelete: Cascade)
+  backupType         BackupType         @map("backup_type")
+  storageTargetId    String?            @map("storage_target_id")
+  storageBucket      String?            @map("storage_bucket")
+  status             BackupStatus       @default(QUEUED)
+  estimatedBackupMs  Int                @default(0) @map("estimated_backup_ms")
+  estimatedVerifyMs  Int                @default(0) @map("estimated_verify_ms")
+  actualDurationMs   Int?               @map("actual_duration_ms")
+  verificationStatus VerificationStatus @default(PENDING) @map("verification_status")
+  skipReason         String?            @map("skip_reason")
+  createdAt          DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([batchId, databaseId])
+  @@index([databaseId, status])
+  @@map("backup_batch_items")
+}
+
+model TelegramNotification {
+  id                String                   @id @default(cuid())
+  environment       ConfigEnvironment
+  notificationType  TelegramNotificationType @map("notification_type")
+  runDate           DateTime                 @map("run_date") @db.Date
+  payloadHash       String                   @map("payload_hash")
+  telegramMessageId String?                  @map("telegram_message_id")
+  sentAt            DateTime                 @default(now()) @map("sent_at") @db.Timestamptz(6)
+
+  @@unique([environment, notificationType, runDate, payloadHash])
+  @@index([environment, notificationType, runDate])
+  @@map("telegram_notifications")
 }

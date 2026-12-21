@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ShieldCheck } from "lucide-react";
-import { getJson } from "../services/api";
+import { getJson, postJson } from "../services/api";
 type Report = {
   id: string;
   backupJobId: string;
@@ -26,6 +26,7 @@ const checks: [keyof Report, string][] = [
 export function Verification() {
   const [reports, setReports] = useState<Report[]>([]);
   const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
   useEffect(() => {
     getJson<Report[]>("/verification")
       .then(setReports)
@@ -59,6 +60,7 @@ export function Verification() {
         </button>
       </div>
       {error && <div className="mb-[18px] rounded-lg border border-[#f4dfb1] bg-[#fff7e6] px-[15px] py-3 text-xs text-[#946a16]">{error}</div>}
+      {message && <div className="mb-[18px] rounded-lg border border-[#b7eb8f] bg-[#f6ffed] px-[15px] py-3 text-xs text-[#389e0d]">{message}</div>}
       <section className="rounded-xl border border-[#e9edf3] bg-white shadow-[0_2px_5px_#1e293b04]">
         <div className="flex items-center justify-between border-b border-[#eef1f5] px-[21px] py-5">
           <h2 className="mb-1.5 text-sm font-semibold text-[#253247]">Verification reports</h2>
@@ -72,6 +74,7 @@ export function Verification() {
                 <th className="bg-[#fbfcfe] px-[17px] py-[13px] text-[9px] font-semibold tracking-[0.7px] text-[#9aa5b4]">RESULTS</th>
                 <th className="bg-[#fbfcfe] px-[17px] py-[13px] text-[9px] font-semibold tracking-[0.7px] text-[#9aa5b4]">DETAILS</th>
                 <th className="bg-[#fbfcfe] px-[17px] py-[13px] text-[9px] font-semibold tracking-[0.7px] text-[#9aa5b4]">CREATED</th>
+                <th className="bg-[#fbfcfe] px-[17px] py-[13px] text-[9px] font-semibold tracking-[0.7px] text-[#9aa5b4]">ACTIONS</th>
               </tr>
             </thead>
             <tbody>
@@ -110,6 +113,36 @@ export function Verification() {
                     </details>
                   </td>
                   <td className="border-t border-[#f0f3f7] px-[17px] py-[15px] text-[11px] text-[#5b687a]">{new Date(r.createdAt).toLocaleString()}</td>
+                  <td className="border-t border-[#f0f3f7] px-[17px] py-[15px] text-[11px] text-[#5b687a]">
+                    <button
+                      className="mr-2 cursor-pointer border-0 bg-transparent text-xs font-semibold text-[#3973dd]"
+                      onClick={async () => {
+                        try {
+                          const result = await postJson<any>(`/verification/${r.backupJobId}/verify`, {});
+                          setMessage(`Verify snapshot: ${result.storageTargetId} / ${result.bucket} / ${result.objectKey}`);
+                          setError("");
+                        } catch (e) {
+                          setError(e instanceof Error ? e.message : "Verify failed");
+                        }
+                      }}
+                    >
+                      Verify
+                    </button>
+                    <button
+                      className="cursor-pointer border-0 bg-transparent text-xs font-semibold text-[#3973dd]"
+                      onClick={async () => {
+                        try {
+                          const result = await postJson<any>(`/verification/${r.backupJobId}/restore`, {});
+                          setMessage(`Restore snapshot queued: ${result.storageTargetId} / ${result.bucket} / ${result.objectKey}`);
+                          setError("");
+                        } catch (e) {
+                          setError(e instanceof Error ? e.message : "Restore failed");
+                        }
+                      }}
+                    >
+                      Restore
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>

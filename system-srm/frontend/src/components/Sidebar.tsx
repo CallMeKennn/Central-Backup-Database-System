@@ -5,19 +5,22 @@ import {
   ClipboardCheck,
   HardDriveDownload,
   ShieldCheck,
+  Settings,
 } from "lucide-react";
 export type Page =
   | "Dashboard"
   | "Databases"
   | "Backup Jobs"
   | "Schedules"
-  | "Verification";
+  | "Verification"
+  | "Configuration";
 const links: { name: Page; icon: typeof Database }[] = [
   { name: "Dashboard", icon: LayoutDashboard },
   { name: "Databases", icon: Database },
   { name: "Backup Jobs", icon: HardDriveDownload },
   { name: "Schedules", icon: CalendarClock },
   { name: "Verification", icon: ClipboardCheck },
+  { name: "Configuration", icon: Settings },
 ];
 export function Sidebar({
   page,

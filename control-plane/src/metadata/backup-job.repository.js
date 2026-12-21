@@ -5,6 +5,17 @@ export async function createManualBackupJob({
   connectionId,
   backupType,
 }) {
+  const running = await metadataPool.query(
+    `SELECT 1 FROM backup_jobs WHERE connection_id = $1 AND status = 'RUNNING' LIMIT 1`,
+    [connectionId],
+  );
+  if (running.rowCount > 0) {
+    const error = new Error(
+      `A backup job is already RUNNING for database ${connectionId}.`,
+    );
+    error.code = "BACKUP_JOB_CONFLICT";
+    throw error;
+  }
   const insertResult = await metadataPool.query(
     `
     INSERT INTO backup_jobs (

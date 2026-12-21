@@ -1,7 +1,71 @@
 import { withDueQueuedJobs } from "./scheduler.repository.js";
 import { createBackupJobOutbox } from "../dispatcher/outbox/outbox.service.js";
+import { metadataPool } from "../metadata/db.js";
+
+async function ensureDueBatchJobs() {
+  const result = await metadataPool.query(
+    `
+    WITH due_batches AS (
+      SELECT id
+      FROM backup_batches
+      WHERE status IN ('READY', 'RUNNING')
+        AND window_start <= NOW()
+        AND window_end >= NOW()
+    ),
+    due_items AS (
+      SELECT
+        items.id AS item_id,
+        items.batch_id,
+        items.database_id,
+        items.backup_type,
+        batch.run_date,
+        batch.window_start,
+        batch.window_end
+      FROM backup_batch_items items
+      JOIN backup_batches batch ON batch.id = items.batch_id
+      JOIN due_batches due ON due.id = batch.id
+      WHERE items.status = 'QUEUED'
+    )
+    INSERT INTO backup_jobs (
+      id, connection_id, batch_id, run_date, window_start, window_end,
+      status, backup_type, verification_status, trigger_type,
+      scheduled_at, progress, created_at
+    )
+    SELECT
+      'batch-' || item_id,
+      database_id,
+      batch_id,
+      run_date,
+      window_start,
+      window_end,
+      'QUEUED',
+      backup_type,
+      'PENDING',
+      'SCHEDULED',
+      window_start,
+      0,
+      NOW()
+    FROM due_items
+    ON CONFLICT (batch_id, connection_id) WHERE batch_id IS NOT NULL
+    DO NOTHING
+    `,
+  );
+
+  await metadataPool.query(
+    `
+    UPDATE backup_batches
+    SET status = 'RUNNING', updated_at = NOW()
+    WHERE status = 'READY'
+      AND window_start <= NOW()
+      AND window_end >= NOW()
+    `,
+  );
+
+  return result.rowCount;
+}
 
 export async function runSchedulerOnce() {
+  const batchJobsCreated = await ensureDueBatchJobs();
   const result = await withDueQueuedJobs(async (jobs) => {
     let createdCount = 0;
     let existingCount = 0;
@@ -38,7 +102,10 @@ export async function runSchedulerOnce() {
     };
   });
 
-  console.log("[Scheduler] Cycle completed", result);
+  console.log("[Scheduler] Cycle completed", {
+    batchJobsCreated,
+    ...result,
+  });
 
   return result;
 }

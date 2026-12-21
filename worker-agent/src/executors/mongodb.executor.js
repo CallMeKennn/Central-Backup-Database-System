@@ -6,7 +6,6 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 
 function validateMongoUri(connectionString) {
-  console.log("Validating MongoDB connection string:", connectionString);
   if (typeof connectionString !== "string" || !connectionString.trim()) {
     throw new Error("MongoDB connectionString is required.");
   }

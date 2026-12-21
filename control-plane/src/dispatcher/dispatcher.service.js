@@ -1,4 +1,3 @@
-
 import {
   getPendingMessages,
   claimMessage,
@@ -14,28 +13,58 @@ import {
 
 import {
   RABBITMQ_EXCHANGE,
-  RABBITMQ_ROUTING_KEY,
+  RABBITMQ_ROUTING_KEY_PREFIX,
+  RABBITMQ_DEFAULT_ENV,
 } from "./rabbitmq/rabbitmq.config.js";
+
+const DEFAULT_ENV =
+  typeof RABBITMQ_DEFAULT_ENV !== "undefined" && RABBITMQ_DEFAULT_ENV
+    ? RABBITMQ_DEFAULT_ENV
+    : process.env.RABBITMQ_DEFAULT_ENV || "uat";
+
+const ROUTING_KEY_PREFIX =
+  typeof RABBITMQ_ROUTING_KEY_PREFIX !== "undefined" &&
+  RABBITMQ_ROUTING_KEY_PREFIX
+    ? RABBITMQ_ROUTING_KEY_PREFIX
+    : process.env.RABBITMQ_ROUTING_KEY_PREFIX || "backup.job.requested";
+
+/**
+ * Xác định routing key theo môi trường của message.
+ */
+function resolveRoutingKey(message) {
+  const rawEnv =
+    message?.environment ??
+    message?.job?.environment ??
+    message?.target?.environment ??
+    DEFAULT_ENV;
+
+  const normalizedEnv = String(rawEnv || DEFAULT_ENV)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "");
+
+  return `${ROUTING_KEY_PREFIX}.${normalizedEnv || String(DEFAULT_ENV).toLowerCase()}`;
+}
 
 /**
  * Publish một message và chờ RabbitMQ Confirm.
  */
 async function publishMessage(message) {
   const channel = getRabbitMQChannel();
+  const routingKey = resolveRoutingKey(message);
+  const resolvedEnv =
+    message?.environment ??
+    message?.job?.environment ??
+    message?.target?.environment ??
+    DEFAULT_ENV;
 
-  const payload = Buffer.from(
-    JSON.stringify(message),
-    "utf8",
-  );
+  const payload = Buffer.from(JSON.stringify(message), "utf8");
 
   return new Promise((resolve, reject) => {
     let returned = false;
 
     const onReturn = (returnedMessage) => {
-      if (
-        returnedMessage.properties.messageId ===
-        message.message_id
-      ) {
+      if (returnedMessage.properties.messageId === message.message_id) {
         returned = true;
       }
     };
@@ -44,7 +73,7 @@ async function publishMessage(message) {
 
     channel.publish(
       RABBITMQ_EXCHANGE,
-      RABBITMQ_ROUTING_KEY,
+      routingKey,
       payload,
       {
         persistent: true,
@@ -55,6 +84,7 @@ async function publishMessage(message) {
         type: message.message_type,
         headers: {
           schema_version: message.schema_version,
+          environment: resolvedEnv,
         },
       },
       (error) => {
@@ -68,7 +98,7 @@ async function publishMessage(message) {
         if (returned) {
           reject(
             new Error(
-              `Message was returned by RabbitMQ: ${message.message_id}`,
+              `Message was returned by RabbitMQ (no queue bound for routingKey=${routingKey}): ${message.message_id}`,
             ),
           );
           return;
@@ -120,9 +150,7 @@ async function dispatchMessage(jobId) {
     const result = await markAsPublished(jobId);
 
     if (!result.moved) {
-      throw new Error(
-        `Cannot mark message as published: ${result.reason}`,
-      );
+      throw new Error(`Cannot mark message as published: ${result.reason}`);
     }
 
     console.log("[Dispatcher] Message published", {
@@ -161,9 +189,7 @@ async function dispatchMessage(jobId) {
 /**
  * Chạy một lượt Dispatcher.
  */
-export async function dispatchPendingMessages({
-  batchSize = 10,
-} = {}) {
+export async function dispatchPendingMessages({ batchSize = 10 } = {}) {
   // Không có kết nối RabbitMQ thì không claim message.
   await initializeRabbitMQ();
 
@@ -178,9 +204,7 @@ export async function dispatchPendingMessages({
   };
 
   for (const pending of pendingMessages) {
-    const dispatchResult = await dispatchMessage(
-      pending.jobId,
-    );
+    const dispatchResult = await dispatchMessage(pending.jobId);
 
     switch (dispatchResult.status) {
       case "PUBLISHED":

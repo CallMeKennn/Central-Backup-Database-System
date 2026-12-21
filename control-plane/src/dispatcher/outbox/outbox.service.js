@@ -27,6 +27,16 @@ function buildBackupJobMessage(job) {
       id: job.id,
       connection_id: job.connection_id,
       plan_id: job.plan_id ?? null,
+      batch_id: job.batch_id ?? null,
+      run_date: job.run_date
+        ? new Date(job.run_date).toISOString().slice(0, 10)
+        : null,
+      window_start: job.window_start
+        ? new Date(job.window_start).toISOString()
+        : null,
+      window_end: job.window_end
+        ? new Date(job.window_end).toISOString()
+        : null,
       backup_type: job.backup_type ?? "FULL",
       trigger_type: job.trigger_type,
       scheduled_at: job.scheduled_at

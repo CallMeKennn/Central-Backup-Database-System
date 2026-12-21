@@ -1,4 +1,6 @@
 import "dotenv/config";
+import path from "node:path";
+import os from "node:os";
 
 function required(name) {
   const value = process.env[name];
@@ -37,6 +39,7 @@ export const workerConfig = {
     exchange: process.env.RABBITMQ_EXCHANGE || "system_srm.backup",
     routingKey: process.env.RABBITMQ_ROUTING_KEY || "backup.job.requested",
     queue,
+    prefetch: positiveInteger("RABBITMQ_PREFETCH", 1),
 
     // Retry Queue
     retryQueue: process.env.RABBITMQ_RETRY_QUEUE || `${queue}.retry`,
@@ -45,6 +48,11 @@ export const workerConfig = {
 
     // Dead Letter Queue
     dlqQueue: process.env.RABBITMQ_DLQ_QUEUE || `${queue}.dlq`,
+    backup: {
+      outputDir:
+        process.env.BACKUP_OUTPUT_DIR ||
+        path.join(os.tmpdir(), "system-srm-backups"),
+    },
   },
 
   database: {
@@ -53,9 +61,5 @@ export const workerConfig = {
     database: required("DATABASE_NAME"),
     user: required("DATABASE_USER"),
     password: required("DATABASE_PASSWORD"),
-  },
-
-  backup: {
-    outputDir: "D:\\M-Invoice\\M-invoice Backup Database System\\system-srm-local-ready\\datas_backup",
   },
 };

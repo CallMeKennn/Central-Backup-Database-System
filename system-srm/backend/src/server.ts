@@ -9,6 +9,9 @@ import { databasesRouter } from "./routes/databases";
 import { jobsRouter } from "./routes/jobs";
 import { schedulesRouter } from "./routes/schedules";
 import { verificationRouter } from "./routes/verification";
+import { configRouter } from "./routes/config";
+import { ZodError } from "zod";
+import { Prisma } from "@prisma/client";
 const app = express();
 app.use(helmet());
 app.use(cors({ origin: process.env.CORS_ORIGIN?.split(",") ?? true }));
@@ -20,6 +23,7 @@ app.use("/api/databases", databasesRouter);
 app.use("/api/backup-jobs", jobsRouter);
 app.use("/api/schedules", schedulesRouter);
 app.use("/api/verification", verificationRouter);
+app.use("/api/config", configRouter);
 app.use(
   (
     err: unknown,
@@ -27,6 +31,20 @@ app.use(
     res: express.Response,
     _next: express.NextFunction,
   ) => {
+    if (err instanceof ZodError) {
+      res.status(400).json({
+        message: "Invalid request",
+        issues: err.issues,
+      });
+      return;
+    }
+    if (
+      err instanceof Prisma.PrismaClientKnownRequestError &&
+      err.code === "P2002"
+    ) {
+      res.status(409).json({ message: "Duplicate or conflicting configuration" });
+      return;
+    }
     console.error(err);
     res.status(500).json({ message: "Internal server error" });
   },

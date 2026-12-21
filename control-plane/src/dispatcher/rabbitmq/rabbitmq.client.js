@@ -1,11 +1,12 @@
-
 import amqp from "amqplib";
 
 import {
   RABBITMQ_URL,
   RABBITMQ_EXCHANGE,
-  RABBITMQ_QUEUE,
-  RABBITMQ_ROUTING_KEY,
+  RABBITMQ_EXCHANGE_TYPE,
+  RABBITMQ_ROUTING_KEY_PREFIX,
+  RABBITMQ_DEFAULT_ENV,
+  RABBITMQ_WORKER_BINDINGS,
 } from "./rabbitmq.config.js";
 
 let connection = null;
@@ -15,11 +16,33 @@ let channel = null;
 let connectingPromise = null;
 
 /**
+ * Xác định danh sách queue và bindingKey cần khai báo trên exchange.
+ */
+function resolveRabbitMQBindings() {
+  const defaultQueuePrefix =
+    process.env.RABBITMQ_QUEUE || "system_srm.backup.jobs";
+
+  if (Array.isArray(RABBITMQ_WORKER_BINDINGS) && RABBITMQ_WORKER_BINDINGS.length > 0) {
+    return RABBITMQ_WORKER_BINDINGS;
+  }
+
+  const normalizedEnv = String(RABBITMQ_DEFAULT_ENV || "uat")
+    .trim()
+    .toLowerCase();
+
+  return [
+    {
+      queue: `${defaultQueuePrefix}.${normalizedEnv}`,
+      bindingKey: `${RABBITMQ_ROUTING_KEY_PREFIX}.${normalizedEnv}`,
+    },
+  ];
+}
+
+/**
  * Khởi tạo Exchange, Queue và Binding.
  */
 async function setupRabbitMQChannel(currentConnection) {
-  const currentChannel =
-    await currentConnection.createConfirmChannel();
+  const currentChannel = await currentConnection.createConfirmChannel();
 
   currentChannel.on("error", (error) => {
     console.error("[RabbitMQ] Channel error", {
@@ -30,7 +53,6 @@ async function setupRabbitMQChannel(currentConnection) {
   currentChannel.on("close", () => {
     console.warn("[RabbitMQ] Channel closed");
 
-    // Không xóa channel mới nếu channel cũ đóng muộn.
     if (channel === currentChannel) {
       channel = null;
     }
@@ -38,24 +60,21 @@ async function setupRabbitMQChannel(currentConnection) {
 
   await currentChannel.assertExchange(
     RABBITMQ_EXCHANGE,
-    "direct",
+    RABBITMQ_EXCHANGE_TYPE,
     {
       durable: true,
     },
   );
 
-  await currentChannel.assertQueue(
-    RABBITMQ_QUEUE,
-    {
-      durable: true,
-    },
-  );
+  const bindings = resolveRabbitMQBindings();
 
-  await currentChannel.bindQueue(
-    RABBITMQ_QUEUE,
-    RABBITMQ_EXCHANGE,
-    RABBITMQ_ROUTING_KEY,
-  );
+  for (const { queue, bindingKey } of bindings) {
+    await currentChannel.assertQueue(queue, {
+      durable: true,
+    });
+
+    await currentChannel.bindQueue(queue, RABBITMQ_EXCHANGE, bindingKey);
+  }
 
   return currentChannel;
 }
@@ -81,9 +100,7 @@ export async function initializeRabbitMQ() {
     try {
       console.log("[RabbitMQ] Connecting...");
 
-      currentConnection = await amqp.connect(
-        RABBITMQ_URL,
-      );
+      currentConnection = await amqp.connect(RABBITMQ_URL);
 
       connection = currentConnection;
 
@@ -113,23 +130,19 @@ export async function initializeRabbitMQ() {
         console.log("[RabbitMQ] Connection unblocked");
       });
 
-      currentChannel = await setupRabbitMQChannel(
-        currentConnection,
-      );
+      currentChannel = await setupRabbitMQChannel(currentConnection);
 
       // Chỉ cập nhật khi connection vẫn còn là connection hiện tại.
       if (connection !== currentConnection) {
-        throw new Error(
-          "RabbitMQ connection closed during initialization",
-        );
+        throw new Error("RabbitMQ connection closed during initialization");
       }
 
       channel = currentChannel;
 
       console.log("[RabbitMQ] Connected successfully", {
         exchange: RABBITMQ_EXCHANGE,
-        queue: RABBITMQ_QUEUE,
-        routingKey: RABBITMQ_ROUTING_KEY,
+        exchangeType: RABBITMQ_EXCHANGE_TYPE,
+        bindings: resolveRabbitMQBindings(),
       });
 
       return currentChannel;
@@ -174,9 +187,7 @@ export async function initializeRabbitMQ() {
  */
 export function getRabbitMQChannel() {
   if (!connection || !channel) {
-    throw new Error(
-      "RabbitMQ is not connected or channel is unavailable",
-    );
+    throw new Error("RabbitMQ is not connected or channel is unavailable");
   }
 
   return channel;
