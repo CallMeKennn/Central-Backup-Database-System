@@ -15,13 +15,13 @@ type Report = {
   createdAt: string;
 };
 const checks: [keyof Report, string][] = [
-  ["fileExists", "File exists"],
-  ["fileSizeValid", "File size valid"],
+  ["fileExists", "Tồn tại file"],
+  ["fileSizeValid", "Dung lượng hợp lệ"],
   ["checksumValid", "SHA-256 checksum"],
-  ["restoreTest", "Restore test"],
-  ["tableCountCheck", "Table count check"],
-  ["recordCountCheck", "Record count check"],
-  ["randomRecordCheck", "Random record check"],
+  ["restoreTest", "Kiểm tra khôi phục"],
+  ["tableCountCheck", "Kiểm tra số bảng"],
+  ["recordCountCheck", "Kiểm tra số bản ghi"],
+  ["randomRecordCheck", "Kiểm tra bản ghi ngẫu nhiên"],
 ];
 export function Verification() {
   const [reports, setReports] = useState<Report[]>([]);
@@ -34,7 +34,7 @@ export function Verification() {
         setError(
           e instanceof Error
             ? e.message
-            : "Failed to load verification reports",
+            : "Không thể tải báo cáo kiểm tra",
         ),
       );
   }, []);
@@ -42,10 +42,10 @@ export function Verification() {
     <>
       <div className="mb-[25px] flex items-center justify-between max-[700px]:items-start max-[700px]:gap-3">
         <div>
-          <p className="mb-2 text-[10px] font-bold tracking-[1.2px] text-[#6d8dc8]">DATA INTEGRITY</p>
-          <h1 className="mb-[7px] text-[25px] font-semibold tracking-[-0.6px] text-[#172235] max-[700px]:text-[21px]">Verification</h1>
+          <p className="mb-2 text-[10px] font-bold tracking-[1.2px] text-[#6d8dc8]">TÍNH TOÀN VẸN DỮ LIỆU</p>
+          <h1 className="mb-[7px] text-[25px] font-semibold tracking-[-0.6px] text-[#172235] max-[700px]:text-[21px]">Kiểm tra backup</h1>
           <p className="m-0 text-xs text-[#8b97a8]">
-            Actual verification reports recorded by backup execution.
+            Báo cáo kiểm tra được ghi nhận khi thực thi backup.
           </p>
         </div>
         <button
@@ -56,15 +56,15 @@ export function Verification() {
               .catch((e) => setError(e.message))
           }
         >
-          Refresh
+          Làm mới
         </button>
       </div>
       {error && <div className="mb-[18px] rounded-lg border border-[#f4dfb1] bg-[#fff7e6] px-[15px] py-3 text-xs text-[#946a16]">{error}</div>}
       {message && <div className="mb-[18px] rounded-lg border border-[#b7eb8f] bg-[#f6ffed] px-[15px] py-3 text-xs text-[#389e0d]">{message}</div>}
       <section className="rounded-xl border border-[#e9edf3] bg-white shadow-[0_2px_5px_#1e293b04]">
         <div className="flex items-center justify-between border-b border-[#eef1f5] px-[21px] py-5">
-          <h2 className="mb-1.5 text-sm font-semibold text-[#253247]">Verification reports</h2>
-          <span className="m-0 text-[11px] text-[#8b97a8]">{reports.length} reports</span>
+          <h2 className="mb-1.5 text-sm font-semibold text-[#253247]">Báo cáo kiểm tra</h2>
+          <span className="m-0 text-[11px] text-[#8b97a8]">{reports.length} báo cáo</span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left whitespace-nowrap">

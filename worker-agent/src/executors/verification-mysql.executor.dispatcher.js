@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, writeFile, rm, stat } from "node:fs/promises";
-import { createReadStream, createWriteStream } from "node:fs";
-import { Transform } from "node:stream";
+import { createReadStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import os from "node:os";
+import { createMySQLDumpFilterStream } from "../utils/mysql-dump-filter.js";
 
 function temporaryDatabaseName(jobId) {
   const safeId = String(jobId || "").replace(/[^a-zA-Z0-9]/g, "");
@@ -155,7 +155,28 @@ function runCommand(command, args, options = {}) {
       });
     });
 
-    if (options.inputPath) {
+    if (options.inputPath && typeof options.createInputFilter === "function") {
+      // Stream directly through the Buffer-safe filter into mysql.stdin (no intermediate file).
+      const sourceStream = createReadStream(options.inputPath);
+      const filterStream = options.createInputFilter();
+      pipeline(sourceStream, filterStream, child.stdin).catch((error) => {
+        if (!settled) {
+          // Immediately terminate mysql so no statement runs against an unexpected DB.
+          try {
+            child.stdin.destroy();
+          } catch {}
+          child.kill("SIGKILL");
+          const wrapped = new Error(
+            error?.code === "UNEXPECTED_USE_DATABASE"
+              ? error.message
+              : `Cannot stream SQL dump to ${command}: ${error.message}`,
+          );
+          wrapped.code = error?.code || "STREAM_FILTER_FAILED";
+          wrapped.stderr = stderr;
+          finish(wrapped);
+        }
+      });
+    } else if (options.inputPath) {
       pipeline(createReadStream(options.inputPath), child.stdin).catch(
         (error) => {
           if (!settled) {
@@ -174,120 +195,17 @@ function runCommand(command, args, options = {}) {
   });
 }
 
-/**
- * Rewrite a MySQL dump so it can only restore into the temporary database.
- *
- * - Removes CREATE DATABASE statements.
- * - Removes DROP DATABASE statements.
- * - Rewrites USE `source_database` to USE `temporary_database`.
- * - Rejects USE statements targeting any unexpected database.
- *
- * Supports both:
- * - mysqldump --databases database_name
- * - mysqldump database_name
- */
-async function rewriteMySQLDump(
-  sourcePath,
-  destinationPath,
-  sourceDatabase,
-  tempDatabase,
-) {
-  const sourceIdentifier = String(sourceDatabase);
-  const tempIdentifier = quoteIdentifier(tempDatabase);
-
-  let buffer = "";
-  let createDatabaseCount = 0;
-  let dropDatabaseCount = 0;
-  let useDatabaseCount = 0;
-
-  function transformLine(line) {
-    // Remove database-level DDL from the source dump.
-    if (/^\s*CREATE\s+DATABASE\b/i.test(line)) {
-      createDatabaseCount++;
-      return "";
-    }
-
-    if (/^\s*DROP\s+DATABASE\b/i.test(line)) {
-      dropDatabaseCount++;
-      return "";
-    }
-
-    // Support both quoted and unquoted USE statements.
-    const useMatch = line.match(
-      /^(\s*USE\s+)(?:`((?:``|[^`])+)`|([a-zA-Z0-9_$.-]+))(\s*;.*)$/i,
-    );
-
-    if (useMatch) {
-      const databaseInDump =
-        useMatch[2] !== undefined
-          ? useMatch[2].replace(/``/g, "`")
-          : useMatch[3];
-
-      if (databaseInDump !== sourceIdentifier) {
-        throw new Error(
-          `Unexpected USE database in MySQL dump: ${databaseInDump}. Expected: ${sourceIdentifier}.`,
-        );
-      }
-
-      useDatabaseCount++;
-
-      return `${useMatch[1]}${tempIdentifier}${useMatch[4]}`;
-    }
-
-    return line;
-  }
-
-  const transformer = new Transform({
-    transform(chunk, encoding, callback) {
-      try {
-        buffer += chunk.toString("utf8");
-
-        const lines = buffer.split(/\r?\n/);
-        buffer = lines.pop() ?? "";
-
-        const output = lines
-          .map(transformLine)
-          .filter((line) => line !== "")
-          .join("\n");
-
-        callback(null, output ? `${output}\n` : "");
-      } catch (error) {
-        callback(error);
-      }
-    },
-
-    flush(callback) {
-      try {
-        if (buffer.length > 0) {
-          const line = transformLine(buffer);
-
-          if (line !== "") {
-            this.push(line);
-          }
-        }
-
-        callback();
-      } catch (error) {
-        callback(error);
-      }
-    },
-  });
-
-  await pipeline(
-    createReadStream(sourcePath),
-    transformer,
-    createWriteStream(destinationPath, {
-      flags: "wx",
-      mode: 0o600,
-    }),
-  );
-
-  return {
-    create_database_statements_removed: createDatabaseCount,
-    drop_database_statements_removed: dropDatabaseCount,
-    use_database_statements_rewritten: useDatabaseCount,
-    target_database: tempDatabase,
-  };
+function buildMySQLConfigContent(conn) {
+  return [
+    "[client]",
+    `host=${quoteOptionValue(conn.host)}`,
+    `port=${conn.port}`,
+    `user=${quoteOptionValue(conn.username)}`,
+    `password=${quoteOptionValue(conn.password)}`,
+    "protocol=tcp",
+    "default-character-set=utf8mb4",
+    "",
+  ].join("\n");
 }
 
 async function removeTemporaryFiles(tempDir) {
@@ -318,6 +236,11 @@ export async function verifyMySQLRestore(
   }
 
   const mysql = parseConnectionString(connection);
+  const verifyMysql = options.verifyConnectionString
+    ? parseConnectionString({
+        connectionString: options.verifyConnectionString,
+      })
+    : mysql;
   const tempDatabase = temporaryDatabaseName(jobId);
 
   const timeoutMs = options.restoreTimeoutMs ?? 3600000;
@@ -326,8 +249,8 @@ export async function verifyMySQLRestore(
     path.join(os.tmpdir(), "system-srm-mysql-verify-"),
   );
 
-  const configPath = path.join(tempDir, "mysql.cnf");
-  const transformedPath = path.join(tempDir, "verification.sql");
+  const sourceConfigPath = path.join(tempDir, "mysql-source.cnf");
+  const verifyConfigPath = path.join(tempDir, "mysql-verify.cnf");
 
   let created = false;
   let verificationResult = null;
@@ -339,34 +262,33 @@ export async function verifyMySQLRestore(
   };
 
   try {
-    const configContent = [
-      "[client]",
-      `host=${quoteOptionValue(mysql.host)}`,
-      `port=${mysql.port}`,
-      `user=${quoteOptionValue(mysql.username)}`,
-      `password=${quoteOptionValue(mysql.password)}`,
-      "protocol=tcp",
-      "default-character-set=utf8mb4",
-      "",
-    ].join("\n");
+    await writeFile(sourceConfigPath, buildMySQLConfigContent(mysql), {
+      encoding: "utf8",
+      mode: 0o600,
+      flag: "wx",
+    });
 
-    await writeFile(configPath, configContent, {
+    await writeFile(verifyConfigPath, buildMySQLConfigContent(verifyMysql), {
       encoding: "utf8",
       mode: 0o600,
       flag: "wx",
     });
 
     // --defaults-extra-file must be the first MySQL client option.
-    const configArgs = [
-      `--defaults-extra-file=${configPath}`,
+    const sourceConfigArgs = [
+      `--defaults-extra-file=${sourceConfigPath}`,
+      "--default-character-set=utf8mb4",
+    ];
+    const verifyConfigArgs = [
+      `--defaults-extra-file=${verifyConfigPath}`,
       "--default-character-set=utf8mb4",
     ];
 
-    // 1. Create isolated temporary database.
+    // 1. Create isolated temporary database on verify server.
     await runCommand(
       "mysql",
       [
-        ...configArgs,
+        ...verifyConfigArgs,
         "--execute",
         `CREATE DATABASE ${quoteIdentifier(tempDatabase)}`,
       ],
@@ -378,18 +300,11 @@ export async function verifyMySQLRestore(
 
     created = true;
 
-    // 2. Rewrite source database references.
-    const rewriteEvidence = await rewriteMySQLDump(
-      backupResult.filePath,
-      transformedPath,
-      mysql.databaseName,
-      tempDatabase,
-    );
-
+    // 2. Expected table count ALWAYS comes from the source database.
     const sourceTableResult = await runCommand(
       "mysql",
       [
-        ...configArgs,
+        ...sourceConfigArgs,
         "--database",
         mysql.databaseName,
         "--batch",
@@ -405,22 +320,29 @@ export async function verifyMySQLRestore(
     );
     const expectedTableCount = Number(sourceTableResult.stdout.trim());
 
-    // 3. Restore only into the temporary database.
+    // 3. Filter Buffer-by-Buffer and pipe directly into mysql (no intermediate verification.sql).
+    const filterController = createMySQLDumpFilterStream({
+      sourceDatabase: mysql.databaseName,
+      tempDatabase,
+    });
+
     const restoreCommand = await runCommand(
       "mysql",
-      [...configArgs, "--binary-mode", "--database", tempDatabase],
+      [...verifyConfigArgs, "--binary-mode", "--database", tempDatabase],
       {
         env,
-        inputPath: transformedPath,
+        inputPath: backupResult.filePath,
+        createInputFilter: () => filterController.stream,
         timeoutMs,
       },
     );
+    const rewriteEvidence = filterController.getStats();
 
-    // 4. Verify that the temporary database is accessible.
+    // 4. Verify that the temporary database on verify server is accessible.
     const tableResult = await runCommand(
       "mysql",
       [
-        ...configArgs,
+        ...verifyConfigArgs,
         "--batch",
         "--skip-column-names",
         "--execute",
@@ -456,13 +378,13 @@ export async function verifyMySQLRestore(
   } catch (error) {
     verificationError = error;
   } finally {
-    // 5. Always attempt to remove the temporary database.
+    // 5. Always attempt to remove the temporary database on verify server.
     if (created) {
       try {
         await runCommand(
           "mysql",
           [
-            `--defaults-extra-file=${configPath}`,
+            `--defaults-extra-file=${verifyConfigPath}`,
             "--execute",
             `DROP DATABASE IF EXISTS ${quoteIdentifier(tempDatabase)}`,
           ],
@@ -476,7 +398,7 @@ export async function verifyMySQLRestore(
       }
     }
 
-    // Remove temporary SQL dump and credential file.
+    // Remove temporary credential files.
     try {
       await removeTemporaryFiles(tempDir);
     } catch (error) {

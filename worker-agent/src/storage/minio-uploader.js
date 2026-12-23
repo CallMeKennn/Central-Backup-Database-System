@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   S3Client,
   HeadBucketCommand,
+  HeadObjectCommand,
   CreateBucketCommand,
   PutObjectCommand,
 } from "@aws-sdk/client-s3";
@@ -20,6 +21,20 @@ function requiredEnv(name) {
 }
 
 let activeStorageTarget = null;
+let uploadConfig = {
+  partSizeBytes:
+    Math.max(5, Number(process.env.MINIO_PART_SIZE_MB || 16) || 16) * 1024 * 1024,
+  queueSize: Math.max(1, Number(process.env.MINIO_QUEUE_SIZE || 4) || 4),
+};
+
+export function configureMinIOUploadOptions({ partSizeBytes, queueSize } = {}) {
+  if (Number.isInteger(partSizeBytes) && partSizeBytes >= 5 * 1024 * 1024) {
+    uploadConfig.partSizeBytes = partSizeBytes;
+  }
+  if (Number.isInteger(queueSize) && queueSize >= 1) {
+    uploadConfig.queueSize = queueSize;
+  }
+}
 
 function createS3Client(target) {
   let endpoint = String(target.endpoint || "").trim();
@@ -103,22 +118,23 @@ async function retryWithAlternateProtocol(operation) {
       })();
 
     const originalEndpoint = String(target.endpoint || "");
+    const nextUseSsl = !(
+      typeof target.useSsl === "boolean"
+        ? target.useSsl
+        : process.env.MINIO_USE_SSL === "true"
+    );
     let alternateEndpoint = originalEndpoint;
     if (/^https?:\/\//i.test(alternateEndpoint)) {
       alternateEndpoint = alternateEndpoint.replace(
-        /^https:/i,
-        "http:",
-      ).replace(/^http:/i, "https:");
+        /^https?:/i,
+        nextUseSsl ? "https:" : "http:",
+      );
     }
 
     const alternateTarget = {
       ...target,
       endpoint: alternateEndpoint,
-      useSsl: !(
-        typeof target.useSsl === "boolean"
-          ? target.useSsl
-          : process.env.MINIO_USE_SSL === "true"
-      ),
+      useSsl: nextUseSsl,
     };
 
     console.warn(
@@ -247,6 +263,8 @@ async function uploadFile({ filePath, bucket, objectKey, contentType, metadata }
     throw new Error(`File does not exist: ${filePath}`);
   }
 
+  const localSizeBytes = fs.statSync(filePath).size;
+
   await retryWithAlternateProtocol(async () => {
     const upload = new Upload({
       client: s3,
@@ -257,12 +275,25 @@ async function uploadFile({ filePath, bucket, objectKey, contentType, metadata }
         ContentType: contentType,
         Metadata: metadata,
       },
-      partSize: 10 * 1024 * 1024,
-      queueSize: 2,
+      partSize: uploadConfig.partSizeBytes,
+      queueSize: uploadConfig.queueSize,
       leavePartsOnError: false,
     });
     await upload.done();
   });
+
+  // Verify the uploaded object exists on MinIO and matches local byte size exactly.
+  const head = await retryWithAlternateProtocol(async () =>
+    s3.send(new HeadObjectCommand({ Bucket: bucket, Key: objectKey })),
+  );
+  const remoteSizeBytes = Number(head?.ContentLength);
+  if (!Number.isFinite(remoteSizeBytes) || remoteSizeBytes !== localSizeBytes) {
+    throw new Error(
+      `MinIO object size mismatch for ${bucket}/${objectKey}: expected ${localSizeBytes} bytes, got ${head?.ContentLength}.`,
+    );
+  }
+
+  return { verifiedObjectSizeBytes: remoteSizeBytes };
 }
 
 async function uploadContent({ content, bucket, objectKey, contentType, metadata }) {
@@ -406,11 +437,18 @@ export async function uploadBackupPackageToMinIO({
   connection,
   job,
   verificationReport,
+  partSizeBytes,
+  queueSize,
 }) {
   if (verificationReport?.status !== "PASSED") {
     throw new Error("Only a PASSED verification report can upload a backup package.");
   }
 
+  if (partSizeBytes || queueSize) {
+    configureMinIOUploadOptions({ partSizeBytes, queueSize });
+  }
+
+  const uploadStartedAt = Date.now();
   const context = resolveStorageContext(connection, job, backupStartedAt);
   const artifactName = path.basename(backupResult.filePath);
   const artifactKey = `${context.objectPrefix}${artifactName}`;
@@ -441,7 +479,7 @@ export async function uploadBackupPackageToMinIO({
       "verification-job-id": String(verificationReport.verification_job_id),
     },
   });
-  await uploadFile({
+  const { verifiedObjectSizeBytes } = await uploadFile({
     filePath: backupResult.filePath,
     bucket: context.bucket,
     objectKey: artifactKey,
@@ -449,6 +487,7 @@ export async function uploadBackupPackageToMinIO({
     metadata: {
       ...objectMetadata,
       checksum: String(backupResult.checksum),
+      sha256: String(backupResult.checksum),
     },
   });
   await uploadContent({
@@ -466,6 +505,7 @@ export async function uploadBackupPackageToMinIO({
     metadata: objectMetadata,
   });
   const uploadedAt = new Date().toISOString();
+  const uploadMs = Math.max(0, Date.now() - uploadStartedAt);
 
   return {
     storageTargetId: context.storageTargetId,
@@ -475,6 +515,8 @@ export async function uploadBackupPackageToMinIO({
     checksumObjectKey: checksumKey,
     metadataObjectKey: metadataKey,
     reportObjectKey: reportKey,
+    verifiedObjectSizeBytes,
+    uploadMs,
     uploadedAt,
   };
 }

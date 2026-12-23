@@ -26,7 +26,15 @@ dashboardRouter.get("/summary", async (_req, res, next) => {
       queued,
       skipped,
       successRate: jobs > 0 ? Number(((successful / jobs) * 100).toFixed(1)) : null,
-      batches,
+      batches: batches.map((batch: any) => ({
+        ...batch,
+        jobs: (batch.jobs || []).map((job: any) => ({
+          ...job,
+          fileSizeBytes: job.fileSizeBytes?.toString() ?? null,
+          storageSizeBytes: job.storageSizeBytes?.toString() ?? null,
+          sourceSizeBytes: job.sourceSizeBytes?.toString() ?? null,
+        })),
+      })),
     });
   } catch (error) {
     next(error);

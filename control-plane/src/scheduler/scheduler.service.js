@@ -18,6 +18,15 @@ async function ensureDueBatchJobs() {
         items.batch_id,
         items.database_id,
         items.backup_type,
+        items.estimated_dump_ms,
+        items.estimated_checksum_ms,
+        items.estimated_verify_ms,
+        items.estimated_upload_ms,
+        items.estimated_total_ms,
+        items.estimated_min_ms,
+        items.estimated_max_ms,
+        items.estimate_confidence,
+        items.estimate_source,
         batch.run_date,
         batch.window_start,
         batch.window_end
@@ -29,6 +38,9 @@ async function ensureDueBatchJobs() {
     INSERT INTO backup_jobs (
       id, connection_id, batch_id, run_date, window_start, window_end,
       status, backup_type, verification_status, trigger_type,
+      estimated_dump_ms, estimated_checksum_ms, estimated_verify_ms,
+      estimated_upload_ms, estimated_total_ms, estimated_min_ms,
+      estimated_max_ms, estimate_confidence, estimate_source,
       scheduled_at, progress, created_at
     )
     SELECT
@@ -42,6 +54,15 @@ async function ensureDueBatchJobs() {
       backup_type,
       'PENDING',
       'SCHEDULED',
+      estimated_dump_ms,
+      estimated_checksum_ms,
+      estimated_verify_ms,
+      estimated_upload_ms,
+      estimated_total_ms,
+      estimated_min_ms,
+      estimated_max_ms,
+      estimate_confidence,
+      estimate_source,
       window_start,
       0,
       NOW()

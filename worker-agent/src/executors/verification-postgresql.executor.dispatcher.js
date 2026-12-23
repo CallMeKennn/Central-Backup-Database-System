@@ -130,9 +130,16 @@ export async function verifyPostgresRestore(
   }
 
   const sourceUrl = parseConnectionString(connection);
+  const verifyUrl = options.verifyConnectionString
+    ? parseConnectionString({ connectionString: options.verifyConnectionString })
+    : sourceUrl;
   const tempDatabase = temporaryDatabaseName(jobId);
 
   const timeoutMs = options.restoreTimeoutMs ?? 3600000;
+  const pgRestoreJobs =
+    Number.isInteger(options.pgRestoreJobs) && options.pgRestoreJobs > 0
+      ? options.pgRestoreJobs
+      : 1;
 
   const credentialDir = await mkdtemp(
     path.join(os.tmpdir(), "system-srm-pg-verify-"),
@@ -141,20 +148,20 @@ export async function verifyPostgresRestore(
   const pgPassFile = path.join(credentialDir, ".pgpass");
 
   const pgPassEntry = [
-    escapePgPass(sourceUrl.hostname),
-    escapePgPass(sourceUrl.port || "5432"),
+    escapePgPass(verifyUrl.hostname),
+    escapePgPass(verifyUrl.port || "5432"),
     "*",
-    escapePgPass(decodeURIComponent(sourceUrl.username)),
-    escapePgPass(decodeURIComponent(sourceUrl.password)),
+    escapePgPass(decodeURIComponent(verifyUrl.username)),
+    escapePgPass(decodeURIComponent(verifyUrl.password)),
   ].join(":");
 
   let created = false;
   let cleanupError = null;
 
-  const adminUrl = new URL(sourceUrl.toString());
+  const adminUrl = new URL(verifyUrl.toString());
   adminUrl.pathname = "/postgres";
 
-  const restoreUrl = new URL(sourceUrl.toString());
+  const restoreUrl = new URL(verifyUrl.toString());
   restoreUrl.pathname = `/${tempDatabase}`;
 
   // Password is provided through PGPASSFILE, not command arguments.
@@ -183,7 +190,7 @@ export async function verifyPostgresRestore(
     };
 
     for (const key of ["sslmode", "sslrootcert", "sslcert", "sslkey"]) {
-      const value = sourceUrl.searchParams.get(key);
+      const value = verifyUrl.searchParams.get(key);
 
       if (!value) continue;
 
@@ -197,6 +204,7 @@ export async function verifyPostgresRestore(
       env[envKey] = value;
     }
 
+    // Expected table count ALWAYS comes from the source database.
     const source = new Client({
       connectionString: sourceUrl.toString(),
       connectionTimeoutMillis: 10000,
@@ -216,26 +224,28 @@ export async function verifyPostgresRestore(
       await source.end().catch(() => {});
     }
 
-    const restoreCommand = await runCommand(
-      "pg_restore",
-      [
-        "--exit-on-error",
-        "--no-owner",
-        "--no-privileges",
-        "--dbname",
-        restoreUrl.toString(),
-        backupResult.filePath,
-      ],
-      { env, timeoutMs },
-    );
+    const restoreArgs = [
+      "--exit-on-error",
+      "--no-owner",
+      "--no-privileges",
+    ];
+    if (pgRestoreJobs > 1) {
+      restoreArgs.push(`--jobs=${pgRestoreJobs}`);
+    }
+    restoreArgs.push("--dbname", restoreUrl.toString(), backupResult.filePath);
 
-    // Verify the temporary database is accessible.
+    const restoreCommand = await runCommand("pg_restore", restoreArgs, {
+      env,
+      timeoutMs,
+    });
+
+    // Verify the temporary database on the verify server is accessible.
     const restored = new Client({
-      host: sourceUrl.hostname,
-      port: Number(sourceUrl.port || 5432),
+      host: verifyUrl.hostname,
+      port: Number(verifyUrl.port || 5432),
       database: tempDatabase,
-      user: decodeURIComponent(sourceUrl.username),
-      password: decodeURIComponent(sourceUrl.password),
+      user: decodeURIComponent(verifyUrl.username),
+      password: decodeURIComponent(verifyUrl.password),
       connectionTimeoutMillis: 10000,
     });
 

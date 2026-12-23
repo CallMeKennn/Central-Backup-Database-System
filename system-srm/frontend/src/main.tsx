@@ -6,9 +6,9 @@ import { Sidebar, type Page } from "./components/Sidebar";
 import { Dashboard } from "./pages/Dashboard";
 import { Databases } from "./pages/Databases";
 import { BackupJobs } from "./pages/BackupJobs";
-import { Schedules } from "./pages/Schedules";
 import { Verification } from "./pages/Verification";
 import { Configuration } from "./pages/Configuration";
+import { WeeklySchedule } from "./pages/WeeklySchedule";
 import "./index.css";
 
 function App() {
@@ -25,8 +25,8 @@ function App() {
       <Databases />
     ) : page === "Backup Jobs" ? (
       <BackupJobs />
-    ) : page === "Schedules" ? (
-      <Schedules />
+    ) : page === "Weekly Schedule" ? (
+      <WeeklySchedule />
     ) : page === "Verification" ? (
       <Verification />
     ) : (
@@ -38,15 +38,22 @@ function App() {
       <main className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-[70px] items-center justify-between border-b border-[#e8edf3] bg-white px-[34px] max-[1100px]:px-5 max-[700px]:h-[60px]">
           <div className="text-xs text-[#8793a4]">
-            Workspace <span className="px-[10px] text-[#c2cbd6]">/</span>{" "}
-            <b className="font-semibold text-[#263448]">{page}</b>
+            Không gian làm việc <span className="px-[10px] text-[#c2cbd6]">/</span>{" "}
+            <b className="font-semibold text-[#263448]">{{
+              Dashboard:"Tổng quan",
+              Databases:"Cơ sở dữ liệu",
+              "Backup Jobs":"Job backup",
+              "Weekly Schedule":"Lịch tuần",
+              Verification:"Kiểm tra",
+              Configuration:"Cấu hình",
+            }[page]}</b>
           </div>
           <div className="flex items-center gap-5">
             <div className="flex h-[35px] w-[220px] items-center gap-2 rounded-lg border border-[#e5eaf1] px-2.5 text-[#95a1b2] max-[700px]:w-[130px]">
               <Search size={16} />
-              <input className="w-full border-0 text-xs outline-none" placeholder="Search anything..." />
+              <input className="w-full border-0 text-xs outline-none" placeholder="Tìm kiếm..." />
             </div>
-            <button className="relative cursor-pointer border-0 bg-transparent text-[#68778c]" aria-label="Notifications">
+            <button className="relative cursor-pointer border-0 bg-transparent text-[#68778c]"             aria-label="Thông báo">
               <Bell size={18} />
               <i className="absolute right-0 top-0 size-1.5 rounded-full border border-white bg-[#ef4444]" />
             </button>
@@ -60,7 +67,7 @@ function App() {
           {content}
         </div>
         <footer className="border-t border-[#e9edf3] bg-white px-[34px] py-[15px] text-[10px] text-[#a1aaba]">
-          system-srm <span className="px-1">•</span> Centralized Database Backup Management
+          system-srm <span className="px-1">•</span> Quản lý backup cơ sở dữ liệu tập trung
         </footer>
       </main>
     </div>

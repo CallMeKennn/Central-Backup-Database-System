@@ -11,14 +11,14 @@ export type Page =
   | "Dashboard"
   | "Databases"
   | "Backup Jobs"
-  | "Schedules"
+  | "Weekly Schedule"
   | "Verification"
   | "Configuration";
 const links: { name: Page; icon: typeof Database }[] = [
   { name: "Dashboard", icon: LayoutDashboard },
   { name: "Databases", icon: Database },
   { name: "Backup Jobs", icon: HardDriveDownload },
-  { name: "Schedules", icon: CalendarClock },
+  { name: "Weekly Schedule", icon: CalendarClock },
   { name: "Verification", icon: ClipboardCheck },
   { name: "Configuration", icon: Settings },
 ];
@@ -42,14 +42,26 @@ export function Sidebar({
       </div>
       <div className="px-3 pb-2.5 text-[10px] tracking-[1.2px] text-[#718198] max-[700px]:hidden">WORKSPACE</div>
       {links.map(({ name, icon: Icon }) => (
+        (() => {
+          const label: Record<Page, string> = {
+            Dashboard: "Tổng quan",
+            Databases: "Cơ sở dữ liệu",
+            "Backup Jobs": "Job backup",
+            "Weekly Schedule": "Lịch tuần",
+            Verification: "Kiểm tra",
+            Configuration: "Cấu hình",
+          };
+          return (
         <button
           key={name}
           className={`my-0.5 flex w-full cursor-pointer items-center gap-3 rounded-lg border-0 bg-transparent p-3 text-left text-[13px] font-medium text-[#aebbd0] ${page === name ? "bg-[#20334f] text-white [&_svg]:text-[#77a6ff] max-[700px]:justify-center max-[700px]:px-0 max-[700px]:text-[0px]" : "max-[700px]:hidden"}`}
           onClick={() => onChange(name)}
         >
           <Icon className="shrink-0" size={18} />
-          {name}
+          {label[name]}
         </button>
+          );
+        })()
       ))}
       <div className="mt-auto" />
     </aside>

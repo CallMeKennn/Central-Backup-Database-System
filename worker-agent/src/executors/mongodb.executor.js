@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { pipeline } from "node:stream/promises";
+import { createHashingPassThrough } from "../utils/hash-stream.js";
 
 function validateMongoUri(connectionString) {
   if (typeof connectionString !== "string" || !connectionString.trim()) {
@@ -47,23 +48,13 @@ function safeJobId(jobId) {
   return value;
 }
 
-async function calculateSha256(filePath) {
+function runMongoDump(args, filePath, timeoutMs) {
   return new Promise((resolve, reject) => {
-    const hash = createHash("sha256");
-    const stream = createReadStream(filePath);
-
-    stream.on("data", (chunk) => hash.update(chunk));
-    stream.on("error", reject);
-    stream.on("end", () => resolve(hash.digest("hex")));
-  });
-}
-
-function runMongoDump(args, timeoutMs) {
-  return new Promise((resolve, reject) => {
+    const hasher = createHashingPassThrough("sha256");
     const child = spawn("mongodump", args, {
       shell: false,
       windowsHide: true,
-      stdio: ["ignore", "ignore", "pipe"],
+      stdio: ["ignore", "pipe", "pipe"],
     });
 
     let stderr = "";
@@ -105,20 +96,45 @@ function runMongoDump(args, timeoutMs) {
       finish(error);
     });
 
-    child.on("close", (code) => {
-      if (timedOut) {
-        finish(new Error(`MongoDB backup timed out after ${timeoutMs} ms.`));
-        return;
-      }
+    // Stream --archive from stdout through SHA-256 hasher directly to disk.
+    const outputPipeline = pipeline(
+      child.stdout,
+      hasher.stream,
+      createWriteStream(filePath, {
+        flags: "wx",
+        mode: 0o600,
+      }),
+    );
 
-      if (code !== 0) {
-        finish(
-          new Error(`mongodump exited with code ${code}. ${stderr.trim()}`),
-        );
-        return;
-      }
+    outputPipeline.catch((error) => {
+      child.kill();
+      finish(error);
+    });
 
-      finish(null, { exitCode: code });
+    child.on("close", async (code) => {
+      try {
+        await outputPipeline;
+
+        if (timedOut) {
+          finish(new Error(`MongoDB backup timed out after ${timeoutMs} ms.`));
+          return;
+        }
+
+        if (code !== 0) {
+          finish(
+            new Error(`mongodump exited with code ${code}. ${stderr.trim()}`),
+          );
+          return;
+        }
+
+        finish(null, {
+          exitCode: code,
+          checksum: hasher.digest(),
+          bytesWritten: hasher.getBytesWritten(),
+        });
+      } catch (error) {
+        finish(error);
+      }
     });
   });
 }
@@ -169,17 +185,28 @@ export async function executeMongoBackup(connection, options = {}) {
       flag: "wx",
     });
 
-    const args = [`--config=${configPath}`, `--archive=${filePath}`];
+    const parallelCollections =
+      Number.isInteger(options.mongoParallelCollections) &&
+      options.mongoParallelCollections > 0
+        ? options.mongoParallelCollections
+        : 4;
 
-    await runMongoDump(args, timeoutMs);
+    // --archive without path streams BSON archive to stdout so SHA-256 is computed in-flight.
+    const args = [
+      `--config=${configPath}`,
+      "--archive",
+      `--numParallelCollections=${parallelCollections}`,
+    ];
+
+    const dumpStartedAt = Date.now();
+    const { checksum } = await runMongoDump(args, filePath, timeoutMs);
+    const dumpMs = Date.now() - dumpStartedAt;
 
     const backupStat = await stat(filePath);
 
     if (!backupStat.isFile() || backupStat.size === 0) {
       throw new Error("MongoDB backup artifact is empty or invalid.");
     }
-
-    const checksum = await calculateSha256(filePath);
 
     return {
       jobId,
@@ -189,6 +216,11 @@ export async function executeMongoBackup(connection, options = {}) {
       checksum,
       engine: "MONGODB",
       format: "archive",
+      dumpMs,
+      checksumMs: 0,
+      checksumInDump: true,
+      compressionConfig: "none",
+      parallelismConfig: `par=${parallelCollections}`,
       completedAt: new Date().toISOString(),
     };
   } catch (error) {

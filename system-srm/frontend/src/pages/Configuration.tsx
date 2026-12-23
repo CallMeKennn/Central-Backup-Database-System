@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { deleteJson, getJson, patchJson, postJson, putJson } from "../services/api";
 
-type Tab = "Storage" | "Workers" | "Policies" | "Weekly";
+type Tab = "Storage" | "Workers" | "Policies";
 type Env = "UAT" | "PROD";
 type ModalState =
   | { type: "storage"; row: any }
@@ -36,6 +36,11 @@ const secondaryButton =
   "cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50";
 const inputClass =
   "box-border w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none";
+
+function normalizeTime(value: FormDataEntryValue | null, fallback: string) {
+  if (typeof value !== "string" || value.trim() === "") return fallback;
+  return value;
+}
 
 function DatabaseMultiSelect({
   databases,
@@ -136,7 +141,6 @@ function Modal({
 export function Configuration() {
   const [tab, setTab] = useState<Tab>("Storage");
   const [selectedEnv, setSelectedEnv] = useState<Env>("UAT");
-  const [batchEnv, setBatchEnv] = useState<"ALL" | Env>("ALL");
   const [targets, setTargets] = useState<any[]>([]);
   const [workers, setWorkers] = useState<any[]>([]);
   const [policies, setPolicies] = useState<any[]>([]);
@@ -146,7 +150,12 @@ export function Configuration() {
   const [databases, setDatabases] = useState<any[]>([]);
   const [policyDays, setPolicyDays] = useState<string[]>(["MON", "TUE", "WED", "THU", "FRI"]);
   const [policyDatabaseIds, setPolicyDatabaseIds] = useState<string[]>([]);
+  const [policyName, setPolicyName] = useState("");
+  const [reminderEnabled, setReminderEnabled] = useState(true);
+  const [sundayFullBackup, setSundayFullBackup] = useState(true);
   const [selectedPolicyId, setSelectedPolicyId] = useState("");
+  const storageFormRef = useRef<HTMLFormElement>(null);
+  const workerFormRef = useRef<HTMLFormElement>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -181,6 +190,11 @@ export function Configuration() {
     setMessage("");
   }
 
+  function normalizeTime(value: FormDataEntryValue | null, fallback: string) {
+    if (typeof value !== "string" || value.trim() === "") return fallback;
+    return value;
+  }
+
   async function createTarget(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     resetNotice();
@@ -200,7 +214,7 @@ export function Configuration() {
         isActive: true,
       });
       setMessage("Đã tạo storage target.");
-      e.currentTarget.reset();
+      storageFormRef.current?.reset();
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Tạo storage target thất bại");
@@ -223,7 +237,7 @@ export function Configuration() {
         isEnabled: true,
       });
       setMessage("Đã tạo worker agent.");
-      e.currentTarget.reset();
+      workerFormRef.current?.reset();
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Tạo worker thất bại");
@@ -244,27 +258,36 @@ export function Configuration() {
     const form = new FormData(e.currentTarget);
     try {
       await postJson("/config/schedule-policies", {
-        name: form.get("name"),
+        name: policyName,
         environment: form.get("environment"),
         databaseIds: policyDatabaseIds,
         incrementalDays: policyDays,
-        mondaySkipIncremental: form.get("mondaySkipIncremental") === "on",
-        planStartTime: form.get("planStartTime"),
-        planEndTime: form.get("planEndTime"),
-        reportTime: form.get("reportTime"),
-        saturdayReportTime: form.get("saturdayReportTime"),
-        reminderEnabled: form.get("reminderEnabled") === "on",
-        reminderTime: form.get("reminderTime"),
-        weekdayExecutionEnd: form.get("weekdayExecutionEnd"),
-        sundayFullBackup: form.get("sundayFullBackup") === "on",
-        sundayFullDayWindow: form.get("sundayFullDayWindow") === "on",
+        mondaySkipIncremental: sundayFullBackup,
+        planStartTime: normalizeTime(form.get("planStartTime"), "08:30"),
+        planEndTime: normalizeTime(form.get("planEndTime"), "15:00"),
+        reportTime: normalizeTime(form.get("reportTime"), "16:00"),
+        saturdayPlanEndTime: sundayFullBackup
+          ? normalizeTime(form.get("saturdayPlanEndTime"), "10:00")
+          : "10:00",
+        saturdayReportTime: sundayFullBackup
+          ? normalizeTime(form.get("saturdayReportTime"), "11:00")
+          : "11:00",
+        reminderEnabled,
+        reminderTime: reminderEnabled
+          ? normalizeTime(form.get("reminderTime"), "23:00")
+          : "23:00",
+        weekdayExecutionEnd: normalizeTime(form.get("weekdayExecutionEnd"), "07:00"),
+        sundayFullBackup,
+        sundayFullDayWindow: true,
         timezone: "Asia/Ho_Chi_Minh",
         isEnabled: true,
       });
       setMessage("Đã tạo chính sách lịch.");
-      e.currentTarget.reset();
+      setPolicyName("");
       setPolicyDays(["MON", "TUE", "WED", "THU", "FRI"]);
       setPolicyDatabaseIds([]);
+      setReminderEnabled(true);
+      setSundayFullBackup(true);
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Tạo chính sách lịch thất bại");
@@ -299,7 +322,6 @@ export function Configuration() {
 
   const weeklyPolicy = weeklyPolicies.find((row) => row.environment === selectedEnv);
   const envPolicies = policies.filter((row) => row.environment === selectedEnv);
-  const envBatches = batches.filter((row) => batchEnv === "ALL" || row.environment === batchEnv);
 
   function policyMatch(row: any) {
     if (!weeklyPolicy) return false;
@@ -349,7 +371,7 @@ export function Configuration() {
       {message && <div className="mb-4 rounded-lg border border-[#b7eb8f] bg-[#f6ffed] px-4 py-3 text-xs text-[#389e0d]">{message}</div>}
 
       <div className="mb-4 flex gap-2">
-        {(["Storage", "Workers", "Policies", "Weekly"] as Tab[]).map((item) => (
+        {(["Storage", "Workers", "Policies"] as Tab[]).map((item) => (
           <button
             key={item}
             type="button"
@@ -360,14 +382,14 @@ export function Configuration() {
             }`}
             onClick={() => { resetNotice(); setTab(item); }}
           >
-            {{ Storage: "Kho lưu trữ", Workers: "Worker", Policies: "Chính sách", Weekly: "Lịch tuần" }[item]}
+            {{ Storage: "Kho lưu trữ", Workers: "Worker", Policies: "Chính sách" }[item]}
           </button>
         ))}
       </div>
 
       {tab === "Storage" && (
         <section className="grid gap-5 lg:grid-cols-[360px_1fr]">
-          <form onSubmit={createTarget} className="grid gap-3 rounded-xl border border-slate-200 bg-white p-5">
+          <form ref={storageFormRef} onSubmit={createTarget} className="grid gap-3 rounded-xl border border-slate-200 bg-white p-5">
             <h2 className="font-semibold">Tạo storage target</h2>
             <input name="code" required placeholder="Mã storage" className={inputClass} />
             <input name="name" required placeholder="Tên storage" className={inputClass} />
@@ -400,7 +422,7 @@ export function Configuration() {
 
       {tab === "Workers" && (
         <section className="grid gap-5 lg:grid-cols-[360px_1fr]">
-          <form onSubmit={createWorker} className="grid gap-3 rounded-xl border border-slate-200 bg-white p-5">
+          <form ref={workerFormRef} onSubmit={createWorker} className="grid gap-3 rounded-xl border border-slate-200 bg-white p-5">
             <h2 className="font-semibold">Tạo worker agent</h2>
             <input name="workerId" required placeholder="Worker ID" className={inputClass} />
             <input name="name" required placeholder="Tên worker" className={inputClass} />
@@ -435,7 +457,7 @@ export function Configuration() {
               <h2 className="font-semibold">Tạo chính sách</h2>
               <label className="grid gap-1 text-xs font-medium text-slate-700">
                 Tên chính sách
-                <input name="name" required placeholder="Ví dụ: Chính sách backup hệ thống chính" className={inputClass} />
+                <input name="name" required value={policyName} onChange={(e) => setPolicyName(e.target.value)} placeholder="Ví dụ: Chính sách backup hệ thống chính" className={inputClass} />
               </label>
               <label className="grid gap-1 text-xs font-medium text-slate-700">
                 Môi trường
@@ -444,21 +466,58 @@ export function Configuration() {
               <div>
                 <b className="mb-2 block text-xs">Database áp dụng</b>
                 <DatabaseMultiSelect
-                  databases={databases.filter((db) => db.environment === selectedEnv)}
+                  databases={databases
+                    .filter((db) => db.environment === selectedEnv)
+                    .filter((db) =>
+                      !policies.some((policy) =>
+                        policy.environment === selectedEnv &&
+                        policy.databaseLinks?.some((link: any) => link.databaseId === db.id),
+                      ) || policyDatabaseIds.includes(db.id),
+                    )}
                   value={policyDatabaseIds}
                   onChange={setPolicyDatabaseIds}
                   placeholder="Chọn Database áp dụng"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div>
+                <b className="mb-2 block text-xs">Ngày backup trong tuần (Incremental)</b>
+                <div className="grid grid-cols-2 gap-2">
                 {dayOptions.filter(([day]) => day !== "SUN").map(([day, label]) => (
                   <label key={day} className="flex items-center gap-2 text-xs">
-                    <input type="checkbox" checked={policyDays.includes(day)} onChange={(e) => setPolicyDays((current) => e.target.checked ? [...current, day] : current.filter((item) => item !== day))} />
+                    <input
+                      type="checkbox"
+                      disabled={day === "MON" && sundayFullBackup}
+                      checked={day === "MON" && sundayFullBackup ? false : policyDays.includes(day)}
+                      onChange={(e) => setPolicyDays((current) => e.target.checked ? [...current, day] : current.filter((item) => item !== day))}
+                    />
                     {label}
                   </label>
                 ))}
+                </div>
               </div>
-              <label className="text-xs"><input name="mondaySkipIncremental" type="checkbox" defaultChecked /> Bỏ Incremental Thứ 2</label>
+              <label className="flex items-center gap-2 text-xs">
+                <input
+                  name="sundayFullBackup"
+                  type="checkbox"
+                  checked={sundayFullBackup}
+                  onChange={(e) => {
+                    setSundayFullBackup(e.target.checked);
+                    if (e.target.checked) {
+                      setPolicyDays((current) => current.filter((day) => day !== "MON"));
+                    }
+                  }}
+                />
+                Backup Full Chủ nhật
+              </label>
+              <label className="flex items-center gap-2 text-xs">
+                <input
+                  name="reminderEnabled"
+                  type="checkbox"
+                  checked={reminderEnabled}
+                  onChange={(e) => setReminderEnabled(e.target.checked)}
+                />
+                Bật nhắc trước backup
+              </label>
               <div className="grid grid-cols-2 gap-2">
                 <label className="grid gap-1 text-xs font-medium text-slate-700">
                   Bắt đầu lập kế hoạch
@@ -472,22 +531,29 @@ export function Configuration() {
                   Gửi plan ngày thường
                   <input name="reportTime" required type="time" defaultValue="16:00" className={inputClass} />
                 </label>
-                <label className="grid gap-1 text-xs font-medium text-slate-700">
-                  Gửi plan Thứ 7
-                  <input name="saturdayReportTime" required type="time" defaultValue="11:00" className={inputClass} />
-                </label>
-                <label className="grid gap-1 text-xs font-medium text-slate-700">
-                  Nhắc trước backup
-                  <input name="reminderTime" required type="time" defaultValue="23:00" className={inputClass} />
-                </label>
+                {sundayFullBackup && (
+                  <label className="grid gap-1 text-xs font-medium text-slate-700">
+                    Thời gian lập kế hoạch Thứ 7
+                    <input name="saturdayPlanEndTime" required type="time" defaultValue="10:00" className={inputClass} />
+                  </label>
+                )}
+                {sundayFullBackup && (
+                  <label className="grid gap-1 text-xs font-medium text-slate-700">
+                    Gửi plan Thứ 7
+                    <input name="saturdayReportTime" required type="time" defaultValue="11:00" className={inputClass} />
+                  </label>
+                )}
+                {reminderEnabled && (
+                  <label className="grid gap-1 text-xs font-medium text-slate-700">
+                    Nhắc trước backup
+                    <input name="reminderTime" required type="time" defaultValue="23:00" className={inputClass} />
+                  </label>
+                )}
                 <label className="grid gap-1 text-xs font-medium text-slate-700">
                   Kết thúc backup ngày thường
                   <input name="weekdayExecutionEnd" required type="time" defaultValue="07:00" className={inputClass} />
                 </label>
               </div>
-              <label className="text-xs"><input name="reminderEnabled" type="checkbox" defaultChecked /> Bật nhắc trước backup</label>
-              <label className="text-xs"><input name="sundayFullBackup" type="checkbox" defaultChecked /> Backup Full Chủ nhật</label>
-              <label className="text-xs"><input name="sundayFullDayWindow" type="checkbox" defaultChecked /> Cho phép backup cả ngày Chủ nhật</label>
               <button type="submit" className={primaryButton}>Tạo chính sách</button>
             </form>
             <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
@@ -517,7 +583,7 @@ export function Configuration() {
         </section>
       )}
 
-      {tab === "Weekly" && (
+      {(tab as string) === "Weekly" && (
         <section className="grid gap-5">
           <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4">
             <label className="text-xs font-semibold text-slate-700">Chọn chính sách / lịch tuần</label>
@@ -540,7 +606,6 @@ export function Configuration() {
                     <button type="button" className={editButton} onClick={() => setModal({ type: "policy", row: policy })}>Sửa chính sách</button>
                   </div>
                   <div className="grid gap-2 text-xs text-slate-600 md:grid-cols-3">
-                    <span>Bỏ Incremental Thứ 2: <b>{policy.mondaySkipIncremental ? "Có" : "Không"}</b></span>
                     <span>Lập kế hoạch: <b>{policy.planStartTime}-{policy.planEndTime}</b></span>
                     <span>Báo cáo thường: <b>{policy.reportTime}</b></span>
                     <span>Báo cáo Thứ 7: <b>{policy.saturdayReportTime}</b></span>
@@ -709,6 +774,8 @@ function PolicyEditModal({ row, databases, onSubmit }: { row: any; databases: an
   const [databaseIds, setDatabaseIds] = useState<string[]>(
     row.databaseLinks?.map((link:any) => link.databaseId) || [],
   );
+  const [editReminderEnabled, setEditReminderEnabled] = useState(row.reminderEnabled !== false);
+  const [editSundayFull, setEditSundayFull] = useState(row.sundayFullBackup !== false);
   return (
     <form className="grid gap-3" onSubmit={(e) => {
       e.preventDefault();
@@ -719,17 +786,24 @@ function PolicyEditModal({ row, databases, onSubmit }: { row: any; databases: an
         environment: form.get("environment"),
         databaseIds,
         incrementalDays: days,
-        mondaySkipIncremental: form.get("mondaySkipIncremental") === "on",
+        mondaySkipIncremental: editSundayFull,
         timezone: "Asia/Ho_Chi_Minh",
-        planStartTime: form.get("planStartTime"),
-        planEndTime: form.get("planEndTime"),
-        reportTime: form.get("reportTime"),
-        saturdayReportTime: form.get("saturdayReportTime"),
-        reminderEnabled: form.get("reminderEnabled") === "on",
-        reminderTime: form.get("reminderTime"),
-        weekdayExecutionEnd: form.get("weekdayExecutionEnd"),
-        sundayFullBackup: form.get("sundayFullBackup") === "on",
-        sundayFullDayWindow: form.get("sundayFullDayWindow") === "on",
+        planStartTime: normalizeTime(form.get("planStartTime"), "08:30"),
+        planEndTime: normalizeTime(form.get("planEndTime"), "15:00"),
+        reportTime: normalizeTime(form.get("reportTime"), "16:00"),
+        saturdayReportTime: editSundayFull
+          ? normalizeTime(form.get("saturdayReportTime"), "11:00")
+          : "11:00",
+        reminderEnabled: editReminderEnabled,
+        reminderTime: editReminderEnabled
+          ? normalizeTime(form.get("reminderTime"), "23:00")
+          : "23:00",
+        saturdayPlanEndTime: editSundayFull
+          ? normalizeTime(form.get("saturdayPlanEndTime"), "10:00")
+          : "10:00",
+        weekdayExecutionEnd: normalizeTime(form.get("weekdayExecutionEnd"), "07:00"),
+        sundayFullBackup: editSundayFull,
+        sundayFullDayWindow: true,
         isEnabled: form.get("isEnabled") === "on",
       });
     }}>
@@ -744,12 +818,16 @@ function PolicyEditModal({ row, databases, onSubmit }: { row: any; databases: an
       <div className="grid grid-cols-2 gap-2">
         {dayOptions.filter(([day]) => day !== "SUN").map(([day, label]) => (
           <label key={day} className="flex items-center gap-2 text-xs">
-            <input type="checkbox" checked={days.includes(day)} onChange={(e) => setDays((current) => e.target.checked ? [...current, day] : current.filter((item) => item !== day))} />
+            <input
+              type="checkbox"
+              disabled={day === "MON" && editSundayFull}
+              checked={day === "MON" && editSundayFull ? false : days.includes(day)}
+              onChange={(e) => setDays((current) => e.target.checked ? [...current, day] : current.filter((item) => item !== day))}
+            />
             {label}
           </label>
         ))}
       </div>
-      <label className="text-xs"><input name="mondaySkipIncremental" type="checkbox" defaultChecked={row.mondaySkipIncremental} /> Bỏ Incremental Thứ 2</label>
       <div className="grid grid-cols-2 gap-2">
         <label className="grid gap-1 text-xs font-medium text-slate-700">Bắt đầu lập kế hoạch
           <input name="planStartTime" required type="time" defaultValue={row.planStartTime || row.startTime} className={inputClass} />
@@ -760,19 +838,30 @@ function PolicyEditModal({ row, databases, onSubmit }: { row: any; databases: an
         <label className="grid gap-1 text-xs font-medium text-slate-700">Gửi plan ngày thường
           <input name="reportTime" required type="time" defaultValue={row.reportTime || "16:00"} className={inputClass} />
         </label>
-        <label className="grid gap-1 text-xs font-medium text-slate-700">Gửi plan Thứ 7
-          <input name="saturdayReportTime" required type="time" defaultValue={row.saturdayReportTime || "11:00"} className={inputClass} />
-        </label>
-        <label className="grid gap-1 text-xs font-medium text-slate-700">Nhắc trước backup
-          <input name="reminderTime" required type="time" defaultValue={row.reminderTime || "23:00"} className={inputClass} />
-        </label>
+        {editSundayFull && (
+          <label className="grid gap-1 text-xs font-medium text-slate-700">Thời gian lập kế hoạch Thứ 7
+            <input name="saturdayPlanEndTime" required type="time" defaultValue={row.saturdayPlanEndTime || "10:00"} className={inputClass} />
+          </label>
+        )}
+        {editSundayFull && (
+          <label className="grid gap-1 text-xs font-medium text-slate-700">Gửi plan Thứ 7
+            <input name="saturdayReportTime" required type="time" defaultValue={row.saturdayReportTime || "11:00"} className={inputClass} />
+          </label>
+        )}
+        {editReminderEnabled && (
+          <label className="grid gap-1 text-xs font-medium text-slate-700">Nhắc trước backup
+            <input name="reminderTime" required type="time" defaultValue={row.reminderTime || "23:00"} className={inputClass} />
+          </label>
+        )}
         <label className="grid gap-1 text-xs font-medium text-slate-700">Kết thúc backup ngày thường
           <input name="weekdayExecutionEnd" required type="time" defaultValue={row.weekdayExecutionEnd || "07:00"} className={inputClass} />
         </label>
       </div>
-      <label className="text-xs"><input name="reminderEnabled" type="checkbox" defaultChecked={row.reminderEnabled} /> Bật nhắc trước backup</label>
-      <label className="text-xs"><input name="sundayFullBackup" type="checkbox" defaultChecked={row.sundayFullBackup} /> Backup Full Chủ nhật</label>
-      <label className="text-xs"><input name="sundayFullDayWindow" type="checkbox" defaultChecked={row.sundayFullDayWindow} /> Cho phép backup cả ngày Chủ nhật</label>
+      <label className="text-xs"><input type="checkbox" checked={editReminderEnabled} onChange={(e) => setEditReminderEnabled(e.target.checked)} /> Bật nhắc trước backup</label>
+      <label className="text-xs"><input type="checkbox" checked={editSundayFull} onChange={(e) => {
+        setEditSundayFull(e.target.checked);
+        if (e.target.checked) setDays((current) => current.filter((day) => day !== "MON"));
+      }} /> Backup Full Chủ nhật</label>
       <label className="text-xs"><input name="isEnabled" type="checkbox" defaultChecked={row.isEnabled} /> Chính sách đang bật</label>
       <button type="submit" className={primaryButton} disabled={days.length === 0 || databaseIds.length === 0}>Lưu thay đổi</button>
     </form>
@@ -803,7 +892,6 @@ function WeeklyEditModal({ row, onSubmit }: { row: any; onSubmit: (payload: any)
       });
     }}>
       <select name="timezone" required defaultValue={row.timezone || "Asia/Ho_Chi_Minh"} className={inputClass}><option>Asia/Ho_Chi_Minh</option></select>
-      <label className="text-xs"><input name="mondaySkipIncremental" type="checkbox" defaultChecked={row.mondaySkipIncremental} /> Bỏ Incremental vào Thứ 2</label>
       <div className="grid grid-cols-2 gap-3">
         <input name="planStartTime" required type="time" defaultValue={row.planStartTime} className={inputClass} />
         <input name="planEndTime" required type="time" defaultValue={row.planEndTime} className={inputClass} />

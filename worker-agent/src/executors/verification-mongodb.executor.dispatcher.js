@@ -123,10 +123,23 @@ export async function verifyMongoRestore(
   }
 
   const { url: sourceUrl, databaseName } = parseConnectionString(connection);
+  const { url: verifyUrl } = options.verifyConnectionString
+    ? parseConnectionString({ connectionString: options.verifyConnectionString })
+    : { url: sourceUrl };
 
   const tempDatabase = temporaryDatabaseName(jobId);
 
   const timeoutMs = options.restoreTimeoutMs ?? 3600000;
+  const parallelCollections =
+    Number.isInteger(options.mongoParallelCollections) &&
+    options.mongoParallelCollections > 0
+      ? options.mongoParallelCollections
+      : 4;
+  const insertionWorkers =
+    Number.isInteger(options.mongoInsertionWorkers) &&
+    options.mongoInsertionWorkers > 0
+      ? options.mongoInsertionWorkers
+      : 2;
 
   const tempDir = await mkdtemp(
     path.join(os.tmpdir(), "system-srm-mongo-verify-"),
@@ -135,14 +148,15 @@ export async function verifyMongoRestore(
   const configPath = path.join(tempDir, "mongorestore.yml");
 
   let cleanupError = null;
-  let client = null;
+  let sourceClient = null;
+  let verifyClient = null;
   let expectedCollectionCount = null;
 
   try {
-    // Keep MongoDB credentials out of process arguments.
+    // Keep MongoDB credentials out of process arguments (restore targets verifyUrl).
     await writeFile(
       configPath,
-      `uri: ${JSON.stringify(sourceUrl.toString())}\n`,
+      `uri: ${JSON.stringify(verifyUrl.toString())}\n`,
       {
         encoding: "utf8",
         mode: 0o600,
@@ -150,13 +164,13 @@ export async function verifyMongoRestore(
       },
     );
 
-    client = new MongoClient(sourceUrl.toString(), {
+    // Expected collection count ALWAYS comes from the source database.
+    sourceClient = new MongoClient(sourceUrl.toString(), {
       serverSelectionTimeoutMS: 60000,
     });
+    await sourceClient.connect();
 
-    await client.connect();
-
-    const sourceCollections = await client
+    const sourceCollections = await sourceClient
       .db(databaseName)
       .listCollections({}, { nameOnly: true })
       .toArray();
@@ -175,6 +189,8 @@ export async function verifyMongoRestore(
       `${databaseName}.system.*`,
       "--nsExclude",
       `${tempDatabase}.system.*`,
+      `--numParallelCollections=${parallelCollections}`,
+      `--numInsertionWorkersPerCollection=${insertionWorkers}`,
       "--drop",
     ];
 
@@ -182,7 +198,12 @@ export async function verifyMongoRestore(
       timeoutMs,
     });
 
-    const database = client.db(tempDatabase);
+    verifyClient = new MongoClient(verifyUrl.toString(), {
+      serverSelectionTimeoutMS: 60000,
+    });
+    await verifyClient.connect();
+
+    const database = verifyClient.db(tempDatabase);
     const collections = (
       await database.listCollections({}, { nameOnly: true }).toArray()
     ).filter((collection) => !collection.name.startsWith("system."));
@@ -204,14 +225,16 @@ export async function verifyMongoRestore(
       collections: collections.map((collection) => collection.name),
     };
   } finally {
+    await sourceClient?.close().catch(() => {});
+
     try {
-      client ??= new MongoClient(sourceUrl.toString(), {
+      verifyClient ??= new MongoClient(verifyUrl.toString(), {
         serverSelectionTimeoutMS: 60000,
       });
 
-      await client.connect();
+      await verifyClient.connect();
 
-      const dropped = await client.db(tempDatabase).dropDatabase();
+      const dropped = await verifyClient.db(tempDatabase).dropDatabase();
 
       if (!dropped) {
         throw new Error("MongoDB dropDatabase failed.");
@@ -219,7 +242,7 @@ export async function verifyMongoRestore(
     } catch (error) {
       cleanupError = error;
     } finally {
-      await client?.close().catch((error) => {
+      await verifyClient?.close().catch((error) => {
         cleanupError ??= error;
       });
     }

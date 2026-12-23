@@ -124,17 +124,32 @@ export async function completeJob(
   workerId,
   executionToken,
   result,
+  metrics = {},
 ) {
   const queryResult = await dbPool.query(
     `
     UPDATE backup_jobs
     SET
       status = 'SUCCESS',
+      verification_status = 'PASSED'::verification_status,
       progress = 100,
       current_step = 'COMPLETED',
       file_path = $4,
       file_size_bytes = $5,
       checksum = $6,
+      source_size_bytes = COALESCE($7::bigint, source_size_bytes),
+      dump_ms = COALESCE($8::integer, dump_ms),
+      checksum_ms = COALESCE($9::integer, checksum_ms),
+      verify_ms = COALESCE($10::integer, verify_ms),
+      upload_ms = COALESCE($11::integer, upload_ms),
+      total_duration_ms = COALESCE($12::integer, total_duration_ms),
+      checksum_in_dump = COALESCE($13::boolean, checksum_in_dump),
+      compression_config = COALESCE($14::text, compression_config),
+      parallelism_config = COALESCE($15::text, parallelism_config),
+      config_signature = COALESCE($16::text, config_signature),
+      local_file_retained = COALESCE($17::boolean, false),
+      retry_stage = NULL,
+      executed_by_worker_id = $2,
       finished_at = NOW(),
       error_message = NULL,
       worker_id = NULL,
@@ -154,6 +169,17 @@ export async function completeJob(
       result.filePath,
       result.fileSizeBytes,
       result.checksum,
+      metrics.sourceSizeBytes ?? null,
+      metrics.dumpMs ?? null,
+      metrics.checksumMs ?? null,
+      metrics.verifyMs ?? null,
+      metrics.uploadMs ?? null,
+      metrics.totalDurationMs ?? null,
+      metrics.checksumInDump ?? null,
+      metrics.compressionConfig ?? null,
+      metrics.parallelismConfig ?? null,
+      metrics.configSignature ?? null,
+      metrics.localFileRetained ?? false,
     ],
   );
 
@@ -166,14 +192,25 @@ export async function failJob(
   workerId,
   executionToken,
   errorMessage,
+  options = {},
 ) {
   const result = await dbPool.query(
     `
     UPDATE backup_jobs
     SET
       status = 'FAILED',
-      current_step = 'FAILED',
+      verification_status = COALESCE($5::verification_status, verification_status),
+      current_step = COALESCE($6::text, 'FAILED'),
       error_message = $4,
+      source_size_bytes = COALESCE($7::bigint, source_size_bytes),
+      dump_ms = COALESCE($8::integer, dump_ms),
+      checksum_ms = COALESCE($9::integer, checksum_ms),
+      verify_ms = COALESCE($10::integer, verify_ms),
+      upload_ms = COALESCE($11::integer, upload_ms),
+      total_duration_ms = COALESCE($12::integer, total_duration_ms),
+      local_file_retained = COALESCE($13::boolean, false),
+      retry_stage = $14::text,
+      executed_by_worker_id = $2,
       finished_at = NOW(),
       worker_id = NULL,
       execution_token = NULL,
@@ -185,7 +222,76 @@ export async function failJob(
       AND lease_expires_at > NOW()
     RETURNING id
     `,
-    [jobId, workerId, executionToken, errorMessage],
+    [
+      jobId,
+      workerId,
+      executionToken,
+      errorMessage,
+      options.verificationStatus ?? null,
+      options.currentStep ?? "FAILED",
+      options.sourceSizeBytes ?? null,
+      options.dumpMs ?? null,
+      options.checksumMs ?? null,
+      options.verifyMs ?? null,
+      options.uploadMs ?? null,
+      options.totalDurationMs ?? null,
+      options.localFileRetained ?? false,
+      options.retryStage ?? null,
+    ],
+  );
+
+  return result.rowCount === 1;
+}
+
+export async function requeueJobForRetry(
+  dbPool,
+  jobId,
+  workerId,
+  executionToken,
+  errorMessage,
+  options = {},
+) {
+  const result = await dbPool.query(
+    `
+    UPDATE backup_jobs
+    SET
+      status = 'QUEUED',
+      verification_status = COALESCE($5::verification_status, verification_status),
+      current_step = COALESCE($6::text, 'RETRY_SCHEDULED'),
+      error_message = $4,
+      source_size_bytes = COALESCE($7::bigint, source_size_bytes),
+      dump_ms = COALESCE($8::integer, dump_ms),
+      checksum_ms = COALESCE($9::integer, checksum_ms),
+      verify_ms = COALESCE($10::integer, verify_ms),
+      upload_ms = COALESCE($11::integer, upload_ms),
+      local_file_retained = COALESCE($12::boolean, true),
+      retry_stage = $13::text,
+      executed_by_worker_id = $2,
+      worker_id = NULL,
+      execution_token = NULL,
+      lease_expires_at = NULL
+    WHERE id = $1
+      AND worker_id = $2
+      AND execution_token = $3
+      AND status = 'RUNNING'
+      AND lease_expires_at > NOW()
+    RETURNING id
+    `,
+    [
+      jobId,
+      workerId,
+      executionToken,
+      errorMessage,
+      options.verificationStatus ?? null,
+      options.currentStep ?? "RETRY_SCHEDULED",
+      options.sourceSizeBytes ?? null,
+      options.dumpMs ?? null,
+      options.checksumMs ?? null,
+      options.verifyMs ?? null,
+      options.uploadMs ?? null,
+      options.localFileRetained ?? true,
+      options.retryStage ?? null,
+    ],
   );
 
   return result.rowCount === 1;
@@ -197,6 +303,7 @@ export async function saveBackupArtifact(
   workerId,
   executionToken,
   backupResult,
+  metrics = {},
 ) {
   const result = await dbPool.query(
     `
@@ -205,6 +312,14 @@ export async function saveBackupArtifact(
       file_path = $4,
       file_size_bytes = $5,
       checksum = $6,
+      source_size_bytes = COALESCE($7::bigint, source_size_bytes),
+      dump_ms = COALESCE($8::integer, dump_ms),
+      checksum_ms = COALESCE($9::integer, checksum_ms),
+      checksum_in_dump = COALESCE($10::boolean, checksum_in_dump),
+      compression_config = COALESCE($11::text, compression_config),
+      parallelism_config = COALESCE($12::text, parallelism_config),
+      config_signature = COALESCE($13::text, config_signature),
+      local_file_retained = TRUE,
       current_step = 'BACKUP_COMPLETED',
       progress = 35
     WHERE id = $1
@@ -221,6 +336,53 @@ export async function saveBackupArtifact(
       backupResult.filePath,
       backupResult.fileSizeBytes,
       backupResult.checksum,
+      metrics.sourceSizeBytes ?? null,
+      backupResult.dumpMs ?? null,
+      backupResult.checksumMs ?? null,
+      backupResult.checksumInDump ?? false,
+      backupResult.compressionConfig ?? null,
+      backupResult.parallelismConfig ?? null,
+      metrics.configSignature ?? null,
+    ],
+  );
+
+  return result.rowCount === 1;
+}
+
+export async function saveJobMetrics(
+  dbPool,
+  jobId,
+  workerId,
+  executionToken,
+  metrics = {},
+) {
+  const result = await dbPool.query(
+    `
+    UPDATE backup_jobs
+    SET
+      source_size_bytes = COALESCE($4::bigint, source_size_bytes),
+      dump_ms = COALESCE($5::integer, dump_ms),
+      checksum_ms = COALESCE($6::integer, checksum_ms),
+      verify_ms = COALESCE($7::integer, verify_ms),
+      upload_ms = COALESCE($8::integer, upload_ms),
+      total_duration_ms = COALESCE($9::integer, total_duration_ms)
+    WHERE id = $1
+      AND worker_id = $2
+      AND execution_token = $3
+      AND status = 'RUNNING'
+      AND lease_expires_at > NOW()
+    RETURNING id
+    `,
+    [
+      jobId,
+      workerId,
+      executionToken,
+      metrics.sourceSizeBytes ?? null,
+      metrics.dumpMs ?? null,
+      metrics.checksumMs ?? null,
+      metrics.verifyMs ?? null,
+      metrics.uploadMs ?? null,
+      metrics.totalDurationMs ?? null,
     ],
   );
 

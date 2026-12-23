@@ -6,11 +6,11 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createWriteStream } from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { createHash } from "node:crypto";
 import { pipeline } from "node:stream/promises";
+import { createHashingPassThrough } from "../utils/hash-stream.js";
 
 function parseMySQLUri(connectionString) {
   if (typeof connectionString !== "string" || !connectionString.trim()) {
@@ -74,19 +74,9 @@ function quoteOptionValue(value) {
     .replace(/"/g, '\\"')}"`;
 }
 
-async function calculateSha256(filePath) {
-  return new Promise((resolve, reject) => {
-    const hash = createHash("sha256");
-    const stream = createReadStream(filePath);
-
-    stream.on("data", (chunk) => hash.update(chunk));
-    stream.on("error", reject);
-    stream.on("end", () => resolve(hash.digest("hex")));
-  });
-}
-
 function runMySQLDump(args, filePath, timeoutMs) {
   return new Promise((resolve, reject) => {
+    const hasher = createHashingPassThrough("sha256");
     const child = spawn("mysqldump", args, {
       shell: false,
       windowsHide: true,
@@ -102,13 +92,13 @@ function runMySQLDump(args, filePath, timeoutMs) {
       child.kill();
     }, timeoutMs);
 
-    function finish(error) {
+    function finish(error, result) {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
 
       if (error) reject(error);
-      else resolve();
+      else resolve(result);
     }
 
     child.stderr.on("data", (chunk) => {
@@ -132,8 +122,10 @@ function runMySQLDump(args, filePath, timeoutMs) {
       finish(error);
     });
 
+    // Compute SHA-256 in-flight while streaming mysqldump stdout to disk.
     const outputPipeline = pipeline(
       child.stdout,
+      hasher.stream,
       createWriteStream(filePath, {
         flags: "wx",
         mode: 0o600,
@@ -165,7 +157,10 @@ function runMySQLDump(args, filePath, timeoutMs) {
           return;
         }
 
-        finish();
+        finish(null, {
+          checksum: hasher.digest(),
+          bytesWritten: hasher.getBytesWritten(),
+        });
       } catch (error) {
         finish(error);
       }
@@ -239,15 +234,15 @@ export async function executeMySQLBackup(connection, options = {}) {
       mysql.databaseName,
     ];
 
-    await runMySQLDump(args, filePath, timeoutMs);
+    const dumpStartedAt = Date.now();
+    const { checksum } = await runMySQLDump(args, filePath, timeoutMs);
+    const dumpMs = Date.now() - dumpStartedAt;
 
     const backupStat = await stat(filePath);
 
     if (!backupStat.isFile() || backupStat.size === 0) {
       throw new Error("MySQL backup artifact is empty or invalid.");
     }
-
-    const checksum = await calculateSha256(filePath);
 
     return {
       jobId,
@@ -257,6 +252,11 @@ export async function executeMySQLBackup(connection, options = {}) {
       checksum,
       engine: "MYSQL",
       format: "sql",
+      dumpMs,
+      checksumMs: 0,
+      checksumInDump: true,
+      compressionConfig: "none",
+      parallelismConfig: "dump=1",
       completedAt: new Date().toISOString(),
     };
   } catch (error) {

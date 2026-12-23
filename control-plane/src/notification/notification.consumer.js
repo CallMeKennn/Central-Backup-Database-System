@@ -98,9 +98,16 @@ async function handleMessage(msg) {
           storage_object_key = COALESCE($5::text, storage_object_key),
           storage_size_bytes = COALESCE($6::bigint, storage_size_bytes),
           checksum = COALESCE($7::text, checksum),
+          source_size_bytes = COALESCE($9::bigint, source_size_bytes),
+          dump_ms = COALESCE($10::integer, dump_ms),
+          checksum_ms = COALESCE($11::integer, checksum_ms),
+          verify_ms = COALESCE($12::integer, verify_ms),
+          upload_ms = COALESCE($13::integer, upload_ms),
+          total_duration_ms = COALESCE($14::integer, total_duration_ms),
           finished_at = COALESCE(finished_at, NOW()),
           verification_status = CASE
             WHEN $2::text = 'PASS' THEN 'PASSED'::verification_status
+            WHEN $2::text = 'VERIFY_ERROR' THEN 'VERIFY_ERROR'::verification_status
             ELSE 'FAILED'::verification_status
           END,
           error_message = CASE
@@ -118,6 +125,12 @@ async function handleMessage(msg) {
           snapshot?.size_bytes ?? null,
           snapshot?.checksum ?? event.backup?.checksum ?? null,
           event.backup?.error_message ?? null,
+          event.backup?.source_size_bytes ?? null,
+          event.backup?.dump_ms ?? null,
+          event.backup?.checksum_ms ?? null,
+          event.backup?.verify_ms ?? null,
+          event.backup?.upload_ms ?? null,
+          event.backup?.total_duration_ms ?? null,
         ],
       );
       await metadataPool.query(
@@ -130,10 +143,11 @@ async function handleMessage(msg) {
           END,
           verification_status = CASE
             WHEN $2::text = 'PASS' THEN 'PASSED'::verification_status
+            WHEN $2::text = 'VERIFY_ERROR' THEN 'VERIFY_ERROR'::verification_status
             ELSE 'FAILED'::verification_status
           END,
           actual_duration_ms = CASE
-            WHEN COALESCE($3::bigint, 0) > 0 THEN $3::integer
+            WHEN COALESCE($6::bigint, $3::bigint, 0) > 0 THEN COALESCE($6::bigint, $3::bigint)::integer
             ELSE item.actual_duration_ms
           END,
           storage_target_id = COALESCE($4::text, item.storage_target_id),
@@ -150,6 +164,7 @@ async function handleMessage(msg) {
           event.backup?.duration_ms ?? null,
           snapshot?.storage_target_id ?? null,
           snapshot?.bucket ?? null,
+          event.backup?.total_duration_ms ?? null,
         ],
       );
     }

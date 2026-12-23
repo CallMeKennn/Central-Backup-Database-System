@@ -102,10 +102,10 @@ export function Dashboard({ navigate }: { navigate: (page: Page) => void }) {
             OVERVIEW
           </p>
           <h1 className="mb-[7px] text-[25px] font-semibold tracking-[-0.6px] text-[#172235] max-[700px]:text-[21px]">
-            Dashboard
+            Tổng quan
           </h1>
           <p className="m-0 text-xs text-[#8b97a8]">
-            Live summary from the application database.
+            Tổng quan trực tiếp từ cơ sở dữ liệu ứng dụng.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
@@ -119,7 +119,7 @@ export function Dashboard({ navigate }: { navigate: (page: Page) => void }) {
             className="cursor-pointer rounded-lg border-0 bg-blue-600 px-[15px] py-[11px] text-xs font-semibold text-white shadow-[0_2px_4px_#2563eb20] disabled:cursor-not-allowed disabled:opacity-55"
             onClick={() => navigate("Backup Jobs")}
           >
-            + Run backup
+            + Chạy backup
           </button>
         </div>
       </div>

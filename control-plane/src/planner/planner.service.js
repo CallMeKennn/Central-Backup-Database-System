@@ -1,35 +1,26 @@
 import cuid from "cuid";
 import { metadataPool } from "../metadata/db.js";
+import { estimateBackupForDatabase } from "./estimator.service.js";
 
 const TIMEZONE = "Asia/Ho_Chi_Minh";
 
 function localParts(now) {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: TIMEZONE,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).formatToParts(now);
   const values = Object.fromEntries(
-    parts.map((part) => [part.type, part.value]),
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: TIMEZONE,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(now).map((part) => [part.type, part.value]),
   );
-  const weekdayMap = {
-    Mon: "MON",
-    Tue: "TUE",
-    Wed: "WED",
-    Thu: "THU",
-    Fri: "FRI",
-    Sat: "SAT",
-    Sun: "SUN",
-  };
+  const dayMap = { Mon: "MON", Tue: "TUE", Wed: "WED", Thu: "THU", Fri: "FRI", Sat: "SAT", Sun: "SUN" };
   const hour = values.hour === "24" ? "00" : values.hour;
   return {
-    day: weekdayMap[values.weekday],
+    day: dayMap[values.weekday],
     date: `${values.year}-${values.month}-${values.day}`,
     time: `${hour.padStart(2, "0")}:${values.minute.padStart(2, "0")}`,
   };
@@ -45,160 +36,94 @@ function addDays(dateValue, days) {
   const [year, month, day] = dateValue.split("-").map(Number);
   const date = new Date(Date.UTC(year, month - 1, day));
   date.setUTCDate(date.getUTCDate() + days);
-  return [
-    date.getUTCFullYear(),
-    String(date.getUTCMonth() + 1).padStart(2, "0"),
-    String(date.getUTCDate()).padStart(2, "0"),
-  ].join("-");
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
 }
 
-async function getPolicy(environment) {
-  const result = await metadataPool.query(
-    `
-    SELECT *
-    FROM weekly_backup_policies
-    WHERE environment = $1::config_environment
-    `,
-    [String(environment).toUpperCase()],
-  );
-
-  return result.rows[0] || {
-    monday_skip_incremental: true,
-    plan_start_time: "08:30",
-    plan_end_time: "15:00",
-    saturday_plan_end_time: "10:00",
-    execution_start_time: "00:00",
-    weekday_execution_end: "07:00",
-    sunday_execution_end: "23:59",
-  };
-}
-
-async function getEnabledPlans(environment) {
-  const result = await metadataPool.query(
-    `
+async function getPolicies() {
+  const result = await metadataPool.query(`
     SELECT
-      bp.id AS plan_id,
-      bp.name AS plan_name,
-      bp.storage_target,
-      dc.id AS connection_id,
-      dc.name AS connection_name,
-      dc.environment,
-      dc.engine,
-      dc.database_name
-    FROM backup_plans bp
-    JOIN db_connections dc ON dc.id = bp.connection_id
-    WHERE bp.enabled = TRUE
-      AND dc.environment = $1::environment
-    ORDER BY dc.database_name ASC, bp.created_at ASC
-    `,
-    [String(environment).toUpperCase()],
-  );
+      policy.id,
+      policy.name,
+      policy.environment,
+      policy.active_days,
+      policy.monday_skip_incremental,
+      policy.plan_start_time,
+      policy.plan_end_time,
+      policy.saturday_plan_end_time,
+      policy.weekday_execution_end,
+      policy.sunday_execution_end,
+      policy.sunday_full_backup,
+      policy.sunday_full_day_window,
+      COALESCE(
+        json_agg(
+          json_build_object(
+            'database_id', link.database_id,
+            'connection_id', db.id,
+            'connection_name', db.name,
+            'database_name', db.database_name,
+            'environment', db.environment
+          )
+        ) FILTER (WHERE link.database_id IS NOT NULL),
+        '[]'::json
+      ) AS databases
+    FROM schedule_policies policy
+    LEFT JOIN schedule_policy_databases link ON link.policy_id = policy.id
+    LEFT JOIN db_connections db ON db.id = link.database_id
+    WHERE policy.is_enabled = TRUE
+    GROUP BY policy.id
+    ORDER BY policy.environment, policy.name
+  `);
   return result.rows;
 }
 
 async function getEstimate(databaseId, backupType) {
-  const override = await metadataPool.query(
-    `
-    SELECT backup_duration_ms, verify_duration_ms
-    FROM backup_duration_estimates
-    WHERE database_id = $1 AND backup_type = $2::backup_type
-    `,
-    [databaseId, backupType],
-  );
-
-  if (override.rowCount > 0) {
-    return {
-      backup: override.rows[0].backup_duration_ms,
-      verify: override.rows[0].verify_duration_ms,
-    };
-  }
-
-  const history = await metadataPool.query(
-    `
-    SELECT
-      COALESCE(
-        AVG(EXTRACT(EPOCH FROM (finished_at - started_at)) * 1000)
-          FILTER (WHERE started_at IS NOT NULL AND finished_at IS NOT NULL),
-        3600000
-      )::bigint AS backup_duration_ms
-    FROM backup_jobs
-    WHERE connection_id = $1
-      AND backup_type = $2::backup_type
-      AND status = 'SUCCESS'
-    `,
-    [databaseId, backupType],
-  );
-
-  return {
-    backup: Number(history.rows[0]?.backup_duration_ms || 3600000),
-    verify: 300000,
-  };
+  return estimateBackupForDatabase(metadataPool, {
+    databaseId,
+    backupType,
+  });
 }
 
-async function upsertBatch({
-  environment,
-  runDate,
-  backupType,
-  windowStart,
-  windowEnd,
-  status,
-  plans,
-}) {
-  const batchResult = await metadataPool.query(
-    `
+async function upsertPolicyBatch(policy, runDate, backupType, status, windowStart, windowEnd) {
+  const batchResult = await metadataPool.query(`
     INSERT INTO backup_batches (
-      id, environment, run_date, backup_type, status,
-      window_start, window_end, is_override, created_by,
-      created_at, updated_at
+      id, policy_id, environment, run_date, backup_type, status,
+      window_start, window_end, is_override, created_by, created_at, updated_at
     )
     VALUES (
-      $1, $2::config_environment, $3::date, $4::backup_type,
-      $5::backup_batch_status, $6::timestamptz, $7::timestamptz,
-      false, 'planner', NOW(), NOW()
+      $1, $2, $3::config_environment, $4::date, $5::backup_type, $6::backup_batch_status,
+      $7::timestamptz, $8::timestamptz, false, 'policy-planner', NOW(), NOW()
     )
-    ON CONFLICT (environment, run_date, backup_type) DO UPDATE SET
-      status = CASE
-        WHEN backup_batches.is_override THEN backup_batches.status
-        ELSE EXCLUDED.status
-      END,
-      window_start = CASE
-        WHEN backup_batches.is_override THEN backup_batches.window_start
-        ELSE EXCLUDED.window_start
-      END,
-      window_end = CASE
-        WHEN backup_batches.is_override THEN backup_batches.window_end
-        ELSE EXCLUDED.window_end
-      END,
+    ON CONFLICT (policy_id, run_date, backup_type) WHERE policy_id IS NOT NULL
+    DO UPDATE SET
+      status = CASE WHEN backup_batches.is_override THEN backup_batches.status ELSE EXCLUDED.status END,
+      window_start = CASE WHEN backup_batches.is_override THEN backup_batches.window_start ELSE EXCLUDED.window_start END,
+      window_end = CASE WHEN backup_batches.is_override THEN backup_batches.window_end ELSE EXCLUDED.window_end END,
       updated_at = NOW()
     RETURNING id
-    `,
-    [
-      cuid(),
-      environment,
-      runDate,
-      backupType,
-      status,
-      windowStart,
-      windowEnd,
-    ],
-  );
-
+  `, [
+    cuid(), policy.id, policy.environment, runDate, backupType, status,
+    windowStart, windowEnd,
+  ]);
   const batchId = batchResult.rows[0].id;
 
-  for (const plan of plans) {
-    const estimate = await getEstimate(plan.connection_id, backupType);
-    const itemStatus = status === "SKIPPED" ? "SKIPPED" : "QUEUED";
-
-    await metadataPool.query(
-      `
+  for (const database of policy.databases) {
+    const estimate = await getEstimate(database.database_id, backupType);
+    await metadataPool.query(`
       INSERT INTO backup_batch_items (
         id, batch_id, database_id, backup_type, status,
         estimated_backup_ms, estimated_verify_ms,
+        estimated_dump_ms, estimated_checksum_ms, estimated_upload_ms,
+        estimated_total_ms, estimated_min_ms, estimated_max_ms,
+        estimate_confidence, estimate_source,
         verification_status, skip_reason, created_at, updated_at
       )
       VALUES (
         $1, $2, $3, $4::backup_type, $5::backup_status,
-        $6, $7, 'PENDING', $8, NOW(), NOW()
+        $6, $7,
+        $8, $9, $10,
+        $11, $12, $13,
+        $14, $15,
+        'PENDING', $16, NOW(), NOW()
       )
       ON CONFLICT (batch_id, database_id) DO UPDATE SET
         backup_type = EXCLUDED.backup_type,
@@ -209,103 +134,94 @@ async function upsertBatch({
         END,
         estimated_backup_ms = EXCLUDED.estimated_backup_ms,
         estimated_verify_ms = EXCLUDED.estimated_verify_ms,
+        estimated_dump_ms = EXCLUDED.estimated_dump_ms,
+        estimated_checksum_ms = EXCLUDED.estimated_checksum_ms,
+        estimated_upload_ms = EXCLUDED.estimated_upload_ms,
+        estimated_total_ms = EXCLUDED.estimated_total_ms,
+        estimated_min_ms = EXCLUDED.estimated_min_ms,
+        estimated_max_ms = EXCLUDED.estimated_max_ms,
+        estimate_confidence = EXCLUDED.estimate_confidence,
+        estimate_source = EXCLUDED.estimate_source,
         skip_reason = EXCLUDED.skip_reason,
         updated_at = NOW()
-      `,
-      [
-        cuid(),
-        batchId,
-        plan.connection_id,
-        backupType,
-        itemStatus,
-        estimate.backup,
-        estimate.verify,
-        status === "SKIPPED"
-          ? "Monday incremental backup skipped by weekly policy"
-          : null,
-      ],
-    );
+    `, [
+      cuid(), batchId, database.database_id, backupType,
+      status === "SKIPPED" ? "SKIPPED" : "QUEUED",
+      estimate.backupDurationMs, estimate.verifyDurationMs,
+      estimate.dumpMs, estimate.checksumMs, estimate.uploadMs,
+      estimate.totalMs, estimate.minMs, estimate.maxMs,
+      estimate.confidence, estimate.source,
+      status === "SKIPPED" ? "Bỏ Incremental Thứ 2 theo chính sách" : null,
+    ]);
   }
-
-  return { batchId, itemCount: plans.length };
+  return batchId;
 }
 
 export async function runPlannerOnce(now = new Date()) {
   const local = localParts(now);
-  const currentMinutes = minutes(local.time);
+  const current = minutes(local.time);
   let createdCount = 0;
   let skippedCount = 0;
   let failedCount = 0;
+  const policies = await getPolicies();
 
-  for (const environment of ["UAT", "PROD"]) {
+  for (const policy of policies) {
     try {
-      const policy = await getPolicy(environment);
-      const plans = await getEnabledPlans(environment);
+      const planStart = minutes(policy.plan_start_time);
+      const planEnd = minutes(policy.plan_end_time);
 
       if (local.day === "SAT") {
-        if (
-          currentMinutes < minutes(policy.plan_start_time) ||
-          currentMinutes > minutes(policy.saturday_plan_end_time)
-        ) {
+        if (current < planStart || current > minutes(policy.saturday_plan_end_time)) {
           skippedCount++;
           continue;
         }
-
+        if (!policy.sunday_full_backup) {
+          skippedCount++;
+          continue;
+        }
         const runDate = addDays(local.date, 1);
-        await upsertBatch({
-          environment,
+        await upsertPolicyBatch(
+          policy,
           runDate,
-          backupType: "FULL",
-          windowStart: `${runDate}T${policy.execution_start_time}:00+07:00`,
-          windowEnd: `${runDate}T${policy.sunday_execution_end}:00+07:00`,
-          status: "READY",
-          plans,
-        });
+          "FULL",
+          "READY",
+          `${runDate}T00:00:00+07:00`,
+          `${runDate}T${policy.sunday_full_day_window ? "23:59" : policy.sunday_execution_end}:00+07:00`,
+        );
         createdCount++;
         continue;
       }
 
-      if (
-        local.day === "MON" ||
-        ["TUE", "WED", "THU", "FRI"].includes(local.day)
-      ) {
-        if (
-          currentMinutes < minutes(policy.plan_start_time) ||
-          currentMinutes > minutes(policy.plan_end_time)
-        ) {
+      if (["MON", "TUE", "WED", "THU", "FRI"].includes(local.day)) {
+        if (current < planStart || current > planEnd) {
           skippedCount++;
           continue;
         }
-
-        if (local.day === "MON" && policy.monday_skip_incremental) {
-          const runDate = addDays(local.date, 1);
-          await upsertBatch({
-            environment,
-            runDate,
-            backupType: "INCREMENTAL",
-            windowStart: `${runDate}T${policy.execution_start_time}:00+07:00`,
-            windowEnd: `${runDate}T${policy.weekday_execution_end}:00+07:00`,
-            status: "SKIPPED",
-            plans,
-          });
-        } else {
-          const runDate = addDays(local.date, 1);
-          await upsertBatch({
-            environment,
-            runDate,
-            backupType: "INCREMENTAL",
-            windowStart: `${runDate}T${policy.execution_start_time}:00+07:00`,
-            windowEnd: `${runDate}T${policy.weekday_execution_end}:00+07:00`,
-            status: "READY",
-            plans,
-          });
+        const incrementalDays = policy.active_days || [];
+        if (!incrementalDays.includes(local.day)) {
+          skippedCount++;
+          continue;
         }
+        const runDate = addDays(local.date, 1);
+        const status =
+          local.day === "MON" && policy.monday_skip_incremental
+            ? "SKIPPED"
+            : "READY";
+        await upsertPolicyBatch(
+          policy,
+          runDate,
+          "INCREMENTAL",
+          status,
+          `${runDate}T00:00:00+07:00`,
+          `${runDate}T${policy.weekday_execution_end}:00+07:00`,
+        );
         createdCount++;
       }
     } catch (error) {
       failedCount++;
-      console.error("[Planner] Weekly plan failed", {
-        environment,
+      console.error("[Planner] Lập kế hoạch chính sách thất bại", {
+        policyId: policy.id,
+        policyName: policy.name,
         error: error.message,
       });
     }

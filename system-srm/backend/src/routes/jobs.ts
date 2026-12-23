@@ -15,13 +15,58 @@ const statusSchema = z.object({
   currentStep: z.string().max(500).nullable().optional(),
   filePath: z.string().max(2000).nullable().optional(),
   fileSizeBytes: z.string().regex(/^\d+$/).nullable().optional(),
+  sourceSizeBytes: z.string().regex(/^\d+$/).nullable().optional(),
   checksum: z.string().max(256).nullable().optional(),
   errorMessage: z.string().max(4000).nullable().optional(),
   storageTargetId: z.string().nullable().optional(),
   storageBucket: z.string().max(500).nullable().optional(),
   storageObjectKey: z.string().max(2000).nullable().optional(),
   storageSizeBytes: z.string().regex(/^\d+$/).nullable().optional(),
+  verificationStatus: z
+    .enum(["PENDING", "PASSED", "FAILED", "VERIFY_ERROR", "SKIPPED"])
+    .optional(),
+  dumpMs: z.number().int().min(0).nullable().optional(),
+  checksumMs: z.number().int().min(0).nullable().optional(),
+  verifyMs: z.number().int().min(0).nullable().optional(),
+  uploadMs: z.number().int().min(0).nullable().optional(),
+  totalDurationMs: z.number().int().min(0).nullable().optional(),
 });
+
+function serializeJob(row: any) {
+  const nowMs = Date.now();
+  const startedMs = row.startedAt ? new Date(row.startedAt).getTime() : null;
+  const finishedMs = row.finishedAt ? new Date(row.finishedAt).getTime() : null;
+  const elapsedMs =
+    row.totalDurationMs != null
+      ? row.totalDurationMs
+      : startedMs != null
+        ? Math.max(0, (finishedMs ?? nowMs) - startedMs)
+        : null;
+  const estimatedTotalMs =
+    row.estimatedTotalMs ??
+    (row.estimatedDumpMs != null || row.estimatedVerifyMs != null
+      ? Number(row.estimatedDumpMs ?? 0) +
+        Number(row.estimatedChecksumMs ?? 0) +
+        Number(row.estimatedVerifyMs ?? 0) +
+        Number(row.estimatedUploadMs ?? 0)
+      : null);
+  const slowerThanExpected =
+    elapsedMs != null &&
+    estimatedTotalMs != null &&
+    estimatedTotalMs > 0 &&
+    elapsedMs > estimatedTotalMs;
+
+  return {
+    ...row,
+    fileSizeBytes: row.fileSizeBytes?.toString() ?? null,
+    storageSizeBytes: row.storageSizeBytes?.toString() ?? null,
+    sourceSizeBytes: row.sourceSizeBytes?.toString() ?? null,
+    elapsedMs,
+    estimatedTotalMs,
+    slowerThanExpected,
+  };
+}
+
 jobsRouter.get("/", async (req: any, res: any, next: any) => {
   try {
     const status =
@@ -36,9 +81,7 @@ jobsRouter.get("/", async (req: any, res: any, next: any) => {
       rows.map((row: any) => {
         const { credentialRef, ...database } = row.database;
         return {
-          ...row,
-          fileSizeBytes: row.fileSizeBytes?.toString() ?? null,
-          storageSizeBytes: row.storageSizeBytes?.toString() ?? null,
+          ...serializeJob(row),
           database,
         };
       }),
@@ -124,27 +167,16 @@ jobsRouter.patch(
   async (req: any, res: any, next: any) => {
     try {
       const data = statusSchema.parse(req.body);
-      const update: {
-        status: "RUNNING" | "SUCCESS" | "FAILED" | "CANCELED";
-        progress?: number;
-        currentStep?: string | null;
-        filePath?: string | null;
-        fileSizeBytes?: bigint | null;
-        checksum?: string | null;
-        errorMessage?: string | null;
-        storageTargetId?: string | null;
-        storageBucket?: string | null;
-        storageObjectKey?: string | null;
-        storageSizeBytes?: bigint | null;
-        startedAt?: Date;
-        finishedAt?: Date;
-      } = { status: data.status };
+      const update: Record<string, any> = { status: data.status };
       if (data.progress !== undefined) update.progress = data.progress;
       if (data.currentStep !== undefined) update.currentStep = data.currentStep;
       if (data.filePath !== undefined) update.filePath = data.filePath;
       if (data.fileSizeBytes !== undefined)
         update.fileSizeBytes =
           data.fileSizeBytes === null ? null : BigInt(data.fileSizeBytes);
+      if (data.sourceSizeBytes !== undefined)
+        update.sourceSizeBytes =
+          data.sourceSizeBytes === null ? null : BigInt(data.sourceSizeBytes);
       if (data.checksum !== undefined) update.checksum = data.checksum;
       if (data.errorMessage !== undefined)
         update.errorMessage = data.errorMessage;
@@ -159,6 +191,14 @@ jobsRouter.patch(
           data.storageSizeBytes === null
             ? null
             : BigInt(data.storageSizeBytes);
+      if (data.verificationStatus !== undefined)
+        update.verificationStatus = data.verificationStatus;
+      if (data.dumpMs !== undefined) update.dumpMs = data.dumpMs;
+      if (data.checksumMs !== undefined) update.checksumMs = data.checksumMs;
+      if (data.verifyMs !== undefined) update.verifyMs = data.verifyMs;
+      if (data.uploadMs !== undefined) update.uploadMs = data.uploadMs;
+      if (data.totalDurationMs !== undefined)
+        update.totalDurationMs = data.totalDurationMs;
       const existing = await prisma.backupJob.findUnique({
         where: { id: req.params.id },
       });
@@ -174,10 +214,7 @@ jobsRouter.patch(
         where: { id: req.params.id },
         data: update,
       });
-      res.json({
-        ...row,
-        fileSizeBytes: row.fileSizeBytes?.toString() ?? null,
-      });
+      res.json(serializeJob(row));
     } catch (e) {
       next(e);
     }

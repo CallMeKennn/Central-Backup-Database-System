@@ -103,19 +103,26 @@ async function sendTelegramPayload(environment, payload, endpoint = "sendMessage
   }
 
   const { chatId, threadId } = resolveTelegramTarget(environment);
-  if (!chatId) {
+  if (!chatId || String(chatId).trim() === "") {
     throw new Error(
       `Missing Telegram chat ID for environment=${environment}`,
     );
   }
 
-  const body = payload instanceof FormData ? payload : JSON.stringify(payload);
+  let body;
   if (payload instanceof FormData) {
     payload.set("chat_id", chatId);
     if (threadId) payload.set("message_thread_id", String(threadId));
-  } else if (endpoint === "sendMessage") {
-    payload.chat_id = chatId;
-    if (threadId) payload.message_thread_id = Number(threadId);
+    body = payload;
+  } else {
+    const telegramPayload = {
+      ...payload,
+      chat_id: chatId,
+    };
+    if (threadId) {
+      telegramPayload.message_thread_id = Number(threadId);
+    }
+    body = JSON.stringify(telegramPayload);
   }
 
   const response = await fetch(

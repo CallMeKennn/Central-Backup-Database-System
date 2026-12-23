@@ -268,19 +268,30 @@ configRouter.delete("/workers/:id", async (req, res, next) => {
   }
 });
 
+const normalizedTime = (fallback: string) =>
+  z.preprocess(
+    (value) => {
+      if (typeof value !== "string") return fallback;
+      const trimmed = value.trim();
+      return trimmed ? trimmed : fallback;
+    },
+    z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  );
+
 const policySchema = z.object({
   name: z.string().trim().min(1).max(200),
   environment: environmentSchema,
   databaseIds: z.array(z.string().trim().min(1)).min(1),
   mondaySkipIncremental: z.boolean().default(true),
   incrementalDays: z.array(z.enum(["MON", "TUE", "WED", "THU", "FRI", "SAT"])).min(1),
-  planStartTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-  planEndTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-  reportTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).default("16:00"),
-  saturdayReportTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).default("11:00"),
+  planStartTime: normalizedTime("08:30"),
+  planEndTime: normalizedTime("15:00"),
+  reportTime: normalizedTime("16:00"),
+  saturdayPlanEndTime: normalizedTime("10:00"),
+  saturdayReportTime: normalizedTime("11:00"),
   reminderEnabled: z.boolean().default(true),
-  reminderTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).default("23:00"),
-  weekdayExecutionEnd: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  reminderTime: normalizedTime("23:00"),
+  weekdayExecutionEnd: normalizedTime("07:00"),
   sundayFullBackup: z.boolean().default(true),
   sundayFullDayWindow: z.boolean().default(true),
   timezone: z.literal("Asia/Ho_Chi_Minh").default("Asia/Ho_Chi_Minh"),
@@ -422,15 +433,41 @@ async function syncPolicyBatch(
   }
 }
 
+function serializeJob(job: any) {
+  return {
+    ...job,
+    fileSizeBytes: job.fileSizeBytes?.toString() ?? null,
+    storageSizeBytes: job.storageSizeBytes?.toString() ?? null,
+    sourceSizeBytes: job.sourceSizeBytes?.toString() ?? null,
+  };
+}
+
+function serializeBatch(batch: any) {
+  return {
+    ...batch,
+    jobs: Array.isArray(batch.jobs) ? batch.jobs.map(serializeJob) : batch.jobs,
+  };
+}
+
+function serializePolicy(policy: any) {
+  return {
+    ...policy,
+    batches: Array.isArray(policy.batches)
+      ? policy.batches.map(serializeBatch)
+      : policy.batches,
+  };
+}
+
 configRouter.get("/schedule-policies", async (_req, res, next) => {
   try {
-    res.json(await prisma.schedulePolicy.findMany({
+    const rows = await prisma.schedulePolicy.findMany({
       include: {
         databaseLinks: { include: { database: true } },
         batches: { orderBy: { runDate: "desc" }, take: 20, include: { items: true, jobs: true } },
       },
       orderBy: { createdAt: "desc" },
-    }));
+    });
+    res.json(rows.map(serializePolicy));
   } catch (error) {
     handleError(error, next);
   }
@@ -445,6 +482,18 @@ configRouter.post("/schedule-policies", async (req, res, next) => {
     });
     if (databases.length !== data.databaseIds.length) {
       return res.status(400).json({ message: "Có database không thuộc môi trường đã chọn." });
+    }
+    const occupied = await prisma.schedulePolicyDatabase.findMany({
+      where: {
+        databaseId: { in: data.databaseIds },
+        policy: { environment: data.environment },
+      },
+      include: { database: true, policy: true },
+    });
+    if (occupied.length) {
+      return res.status(409).json({
+        message: `Database đã thuộc chính sách khác: ${occupied.map((item) => item.database.databaseName).join(", ")}`,
+      });
     }
     const row = await prisma.schedulePolicy.create({
       data: {
@@ -462,6 +511,7 @@ configRouter.post("/schedule-policies", async (req, res, next) => {
         planEndTime: data.planEndTime,
         reportTime: data.reportTime,
         reminderTime: data.reminderTime,
+        saturdayPlanEndTime: data.saturdayPlanEndTime,
         saturdayReportTime: data.saturdayReportTime,
         weekdayExecutionEnd: data.weekdayExecutionEnd,
         sundayExecutionEnd: data.sundayFullDayWindow ? "23:59" : data.weekdayExecutionEnd,
@@ -472,7 +522,14 @@ configRouter.post("/schedule-policies", async (req, res, next) => {
           create: data.databaseIds.map((databaseId) => ({ databaseId })),
         },
       },
-      include: { databaseLinks: { include: { database: true } } },
+      include: {
+        databaseLinks: { include: { database: true } },
+        batches: {
+          orderBy: { runDate: "desc" },
+          take: 20,
+          include: { items: true, jobs: true },
+        },
+      },
     });
     if (!row) throw new Error("Không thể tải lại chính sách sau cập nhật.");
     await writeConfigAudit({
@@ -483,7 +540,7 @@ configRouter.post("/schedule-policies", async (req, res, next) => {
       newValue: row,
     });
     await syncPolicyWeek(row.id);
-    res.status(201).json(row);
+    res.status(201).json(serializePolicy(row));
   } catch (error) {
     if (sendConflict(error, res)) return;
     handleError(error, next);
@@ -503,6 +560,19 @@ configRouter.patch("/schedule-policies/:id", async (req, res, next) => {
       });
       if (databases.length !== data.databaseIds.length) {
         return res.status(400).json({ message: "Có database không thuộc môi trường đã chọn." });
+      }
+      const occupied = await prisma.schedulePolicyDatabase.findMany({
+        where: {
+          databaseId: { in: data.databaseIds },
+          policyId: { not: oldRow.id },
+          policy: { environment },
+        },
+        include: { database: true },
+      });
+      if (occupied.length) {
+        return res.status(409).json({
+          message: `Database đã thuộc chính sách khác: ${occupied.map((item) => item.database.databaseName).join(", ")}`,
+        });
       }
     }
     const row = await prisma.$transaction(async (tx) => {
@@ -524,9 +594,13 @@ configRouter.patch("/schedule-policies/:id", async (req, res, next) => {
           } : {}),
           ...(data.reportTime !== undefined ? { reportTime: data.reportTime } : {}),
           ...(data.reminderTime !== undefined ? { reminderTime: data.reminderTime } : {}),
+          ...(data.saturdayPlanEndTime !== undefined ? { saturdayPlanEndTime: data.saturdayPlanEndTime } : {}),
           ...(data.saturdayReportTime !== undefined ? { saturdayReportTime: data.saturdayReportTime } : {}),
           ...(data.weekdayExecutionEnd !== undefined ? { weekdayExecutionEnd: data.weekdayExecutionEnd } : {}),
-          ...(data.sundayFullBackup !== undefined ? { sundayFullBackup: data.sundayFullBackup } : {}),
+          ...(data.sundayFullBackup !== undefined ? {
+            sundayFullBackup: data.sundayFullBackup,
+            mondaySkipIncremental: data.sundayFullBackup,
+          } : {}),
           ...(data.sundayFullDayWindow !== undefined ? {
             sundayFullDayWindow: data.sundayFullDayWindow,
             sundayExecutionEnd: data.sundayFullDayWindow ? "23:59" : (data.weekdayExecutionEnd || oldRow.weekdayExecutionEnd),
@@ -544,7 +618,14 @@ configRouter.patch("/schedule-policies/:id", async (req, res, next) => {
       }
       return tx.schedulePolicy.findUnique({
         where: { id: oldRow.id },
-        include: { databaseLinks: { include: { database: true } }, batches: true },
+        include: {
+          databaseLinks: { include: { database: true } },
+          batches: {
+            orderBy: { runDate: "desc" },
+            take: 20,
+            include: { items: true, jobs: true },
+          },
+        },
       });
     });
     if (!row) throw new Error("Không thể tải lại chính sách sau cập nhật.");
@@ -557,7 +638,7 @@ configRouter.patch("/schedule-policies/:id", async (req, res, next) => {
       newValue: row,
     });
     await syncPolicyWeek(row.id);
-    res.json(row);
+    res.json(serializePolicy(row));
   } catch (error) {
     if (sendConflict(error, res)) return;
     handleError(error, next);
@@ -603,15 +684,15 @@ const weeklyPolicySchema = z.object({
   environment: environmentSchema,
   timezone: z.literal("Asia/Ho_Chi_Minh").default("Asia/Ho_Chi_Minh"),
   mondaySkipIncremental: z.boolean(),
-  planStartTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-  planEndTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-  reportTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-  reminderTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-  saturdayPlanEndTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-  saturdayReportTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-  executionStartTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-  weekdayExecutionEnd: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-  sundayExecutionEnd: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  planStartTime: normalizedTime("08:30"),
+  planEndTime: normalizedTime("15:00"),
+  reportTime: normalizedTime("16:00"),
+  reminderTime: normalizedTime("23:00"),
+  saturdayPlanEndTime: normalizedTime("10:00"),
+  saturdayReportTime: normalizedTime("11:00"),
+  executionStartTime: normalizedTime("00:00"),
+  weekdayExecutionEnd: normalizedTime("07:00"),
+  sundayExecutionEnd: normalizedTime("23:59"),
   reminderEnabled: z.boolean(),
   dailySummaryEnabled: z.boolean(),
   workerCountOverride: z.number().int().min(1).max(100).nullable().optional(),
@@ -723,7 +804,7 @@ configRouter.put("/backup-estimates", async (req, res, next) => {
 configRouter.get("/backup-batches", async (req, res, next) => {
   try {
     const limit = Math.min(Number(req.query.limit || 30), 100);
-    res.json(await prisma.backupBatch.findMany({
+    const rows = await prisma.backupBatch.findMany({
       where: typeof req.query.environment === "string"
         ? { environment: req.query.environment as "UAT" | "PROD" }
         : undefined,
@@ -733,7 +814,8 @@ configRouter.get("/backup-batches", async (req, res, next) => {
       },
       orderBy: { runDate: "desc" },
       take: limit,
-    }));
+    });
+    res.json(rows.map(serializeBatch));
   } catch (error) {
     handleError(error, next);
   }
@@ -802,7 +884,7 @@ configRouter.patch("/backup-batches/:id", async (req, res, next) => {
       oldValue: oldRow,
       newValue: row,
     });
-    res.json(row);
+    res.json(serializeBatch(row));
   } catch (error) {
     if (sendConflict(error, res)) return;
     handleError(error, next);

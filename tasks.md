@@ -138,3 +138,136 @@ Hãy đọc codebase hiện tại của `system-srm` (frontend `Configuration.ts
 - Reset `error` và `message` cũ trước mỗi lần gọi API; gọi lại `load()` sau khi cập nhật thành công để UI luôn đồng bộ.
 
 Hãy khảo sát schema Prisma, các route `/config/*` ở backend và `Configuration.tsx` trước, sau đó tóm tắt kế hoạch sửa đổi (schema + API + UI) rồi mới tiến hành code.
+
+## Task 4
+Hãy đọc codebase hiện tại của `system-srm` (frontend router, Navbar/Sidebar, các trang/component, và các route backend liên quan đến scheduler/weekly) và thực hiện 3 đầu việc sau:
+
+### 1. Bỏ/ẩn `Scheduler` cũ và đưa `Lịch tuần` ra ngoài Navbar
+- **Trên Navbar / Router:**
+  - Gỡ bỏ hoặc ẩn mục **Scheduler** (trang lập lịch bằng cron expression cũ) để tránh xung đột với mô hình **Chính sách = Lịch tuần (1-1)**.
+  - Tách phần **Lịch tuần** (trước đây nằm trong `Configuration.tsx`) ra thành **một trang / mục riêng trên Navbar** (route riêng, ví dụ `/weekly-schedule`), đặt đúng vị trí phù hợp để người dùng mở vào là xem được ngay toàn bộ kế hoạch và lịch sử đã chạy.
+  - Trong trang **Cấu hình (`Configuration`)**, chỉ giữ lại 3 tab cấu hình: **Lưu trữ (`Storage`)**, **Worker (`Workers`)**, **Chính sách (`Policies`)**.
+- **Chức năng trang `Lịch tuần` ngoài Navbar:**
+  - Cho phép chọn/lọc theo **Chính sách** và **Môi trường (`UAT` / `PROD` / `Tất cả`)** để xem toàn bộ lịch đã chạy và sắp chạy.
+  - Giữ nguyên 3 khối dữ liệu như đã thống nhất:
+    1. **Thông tin lịch tuần** (bỏ Incremental T2 hay không, khung giờ lập kế hoạch, giờ gửi báo cáo ngày thường & Thứ 7, giờ nhắc, giờ kết thúc, có backup Full Chủ nhật / cả ngày không).
+    2. **Bảng Ước lượng thời gian** (tất cả job trong tuần của các DB thuộc chính sách đang chọn; ngày tương lai để trống các trường chưa có dữ liệu, job đã chạy xong hiển thị dữ liệu thực tế).
+    3. **Bảng Batch backup** (plan theo từng ngày trong tuần, lý do nếu `SKIPPED`, các nút thao tác: `Gửi lại báo cáo`, `Gửi lại tổng kết`, `Skip/Enable`).
+
+### 2. Dọn luồng Backend / Dispatcher
+- Chuyển toàn bộ luồng lập lịch và kích hoạt job sang dùng duy nhất **Chính sách (`schedule_policies` / `backup_batches`)** làm *Single Source of Truth*, không chạy song song bộ trigger cron của `Scheduler` cũ nữa.
+- **Lưu ý an toàn:** KHÔNG xóa bảng `backup_plans` ở database nếu `backup_jobs.plan_id` hoặc migration cũ vẫn đang tham chiếu; chỉ ngừng gọi/dispatch từ luồng cron cũ ở backend.
+
+### 3. Việt hóa toàn bộ các trang còn lại (trừ `Configuration`)
+- Rà soát tất cả các trang và component khác trong frontend (Navbar/Sidebar, Dashboard/Tổng quan, Databases, Backups/Jobs, Verification/Restore, Logs/Audit, Modal, Toast/Alert, trạng thái badge, empty state, tooltip...).
+- Chuyển toàn bộ **title, subtitle, label, header bảng, placeholder, button, thông báo lỗi/thành công và trạng thái** sang **tiếng Việt** tự nhiên, đồng nhất thuật ngữ với trang `Configuration` đã Việt hóa trước đó (không cần sửa lại phần Việt hóa của `Configuration` trừ khi tách tab `Lịch tuần` ra ngoài).
+- Đảm bảo các nút bấm vẫn giữ style rõ ràng (`cursor-pointer`, `padding`, `border`, `background-color` phù hợp ngữ nghĩa hành động).
+
+Trước khi sửa code, hãy liệt kê danh sách các file frontend/backend sẽ bị thay đổi để tôi rà soát nhanh.
+
+## Task 5
+Hãy đọc codebase hiện tại của `system-srm` (frontend phần Tạo/Sửa Chính sách, trang/tab Lịch tuần, API client, và backend routes/services liên quan đến `schedule_policies` / `backup_batches` / `backup_duration_estimates`) và cập nhật toàn diện theo các yêu cầu sau:
+
+### 1. Sửa bug & đồng bộ state ở phần Tạo/Sửa Chính sách
+- **Lỗi `Cannot read properties of null (reading 'reset')`:** Không gọi `e.currentTarget.reset()` sau `await`. Dùng controlled form state (hoặc `formRef.current?.reset()` kèm optional chaining) và reset state sạch sẽ sau khi tạo thành công.
+- **Tạo xong không hiện ngay trên bảng (phải F5):** Sau `POST /config/schedule-policies` thành công, backend phải trả về record đầy đủ (kèm `databaseLinks` / relation) và frontend phải gọi lại `load()` + cập nhật đúng danh sách/filter hiện tại để record mới xuất hiện ngay.
+- **Lọc bỏ DB đã có chính sách:** Ở phần chọn **Database áp dụng** khi tạo chính sách mới, ẩn hoặc disable (kèm ghi chú đã thuộc chính sách nào) các DB đã được gán vào chính sách khác cùng môi trường; khi **Sửa** chính sách thì vẫn cho phép giữ/bỏ chọn các DB thuộc chính sách hiện tại.
+
+### 2. Logic & UI phụ thuộc giữa các field trong form Chính sách
+- **Label cho phần chọn ngày trong tuần:** Thêm label/tiêu đề rõ ràng cho nhóm checkbox ngày backup (ví dụ: `Ngày backup trong tuần (Incremental)`).
+- **Nhắc trước backup:** Chỉ hiển thị input chọn giờ nhắc (`reminderTime`) khi bật checkbox **Bật nhắc trước backup** (`reminderEnabled === true`).
+- **Chủ nhật Full cả ngày:** Mặc định khi chọn **Backup Full Chủ nhật** (`sundayFullBackup === true`) thì tự động áp dụng khung cả ngày (`00:00–23:59`) — **bỏ** checkbox riêng `Cho phép backup cả ngày Chủ nhật`.
+- **Ràng buộc Chủ nhật ↔ Thứ 2:** Khi tích chọn **Backup Full Chủ nhật**, tự động `disabled` (và bỏ chọn/bật cờ skip tương ứng) **Thứ 2** vì Chủ nhật đã backup Full; khi bỏ chọn Chủ nhật thì mở lại để cấu hình.
+- **Bỏ hẳn "Bỏ Incremental Thứ 2":** Xóa checkbox/field `Bỏ Incremental Thứ 2` ở cả form Tạo/Sửa chính sách lẫn khối **Thông tin lịch tuần** trên tab **Lịch tuần** (vì tương quan Chủ nhật ↔ Thứ 2 đã xử lý trực tiếp).
+- **Khung lập kế hoạch & gửi plan Thứ 7:** Chỉ hiển thị 2 input **Thời gian lập kế hoạch Thứ 7** và **Thời gian gửi plan Thứ 7** khi tích chọn **Backup full Chủ nhật** (`sundayFullBackup === true`).
+
+### 3. Bảng "Ước lượng thời gian" ở trang/tab Lịch tuần & Rule hiển thị theo thời gian (`Asia/Ho_Chi_Minh`)
+- **Thêm cột:** Bổ sung cột **Thời gian ước lượng backup** (bên cạnh các cột hiện có như `Database`, `Môi trường`, `Loại`, `Backup`, `Ngày Backup`, `Verify`, `Nguồn`, `Thao tác`).
+- **Danh sách đầy đủ job trong tuần:** Liệt kê toàn bộ backup job của tuần hiện tại theo chính sách đang chọn (VD: chính sách 1 DB chạy cả tuần trừ Thứ 2 → đủ 6 record: `Thứ 3`, `Thứ 4`, `Thứ 5`, `Thứ 6`, `Thứ 7`, `Chủ nhật`).
+- **Rule hiển thị bắt buộc cho ô Thời gian ước lượng (và các trường chưa có dữ liệu):**
+  - **Ngày đã qua** (VD: Thứ 3, Thứ 4 nếu hôm nay là Thứ 5 sau 16:00): hiển thị đầy đủ dữ liệu thực tế/kết quả các cột.
+  - **Ngày hôm nay, đang TRONG khung lập kế hoạch** (`now < planEndTime`, VD plan `08:30–12:00` và hiện tại `09:00`): **KHÔNG** hiển thị giá trị ước tính (để trống giá trị số) và chỉ render trạng thái **`Đang tính toán`** có hiệu ứng nhấp nháy (`animate-pulse`).
+  - **Ngày hôm nay, SAU khi kết thúc lập kế hoạch** (`now >= planEndTime`, VD sau `12:00` hoặc sau `16:00`): mới được phép hiển thị **giá trị ước tính backup** (các trường chưa chạy xong để trống/`-`).
+  - **Ngày tương lai trong tuần** (VD: Thứ 6, Thứ 7, Chủ nhật): giữ record trong bảng nhưng **để trống** các trường chưa có dữ liệu.
+
+### 4. Badge màu cho Trạng thái & Môi trường ở tab "Lịch tuần"
+- Ở **tất cả các bảng** trong tab **Lịch tuần** (Ước lượng thời gian, Batch backup, danh sách liên quan), cột **Môi trường** và cột **Trạng thái** phải render dạng badge có `background-color`, `border` và `padding` riêng theo từng giá trị:
+  - **Môi trường:** `PROD` (đỏ/cam nhạt + border đỏ/cam), `UAT` (xanh dương/indigo nhạt + border tương ứng).
+  - **Trạng thái:** phân biệt rõ màu theo ngữ nghĩa (`READY` / `PENDING` / `RUNNING` / `COMPLETED` / `SUCCESS` / `FAILED` / `SKIPPED`).
+
+### 5. Kiểm tra & giữ an toàn
+- Giữ tiếng Việt đồng nhất, nút bấm có `cursor-pointer`, `padding`, `border`, `background-color` đúng ngữ nghĩa, và ghi `config_audit_logs` khi cập nhật.
+- Liệt kê nhanh các file sửa trước/sau khi áp dụng và nêu rõ cách kiểm thử cho cả 3 mốc thời gian (trước/trong/sau `planEndTime`).
+
+## Task 6
+Hãy đọc codebase hiện tại của `system-srm` (frontend `Configuration.tsx`, API client, và các route backend `/config/schedule-policies`, `/config/workers`, `/config/storage-targets`) và sửa triệt để 2 nhóm lỗi sau:
+
+### 1. Sửa lỗi 400 `Invalid request` (`saturdayReportTime`: Expected string, received null)
+- **Backend (Zod schema của route tạo/sửa `schedule-policies`):**
+  - Cập nhật `saturdayReportTime` (và các field thời gian khác như `reportTime`, `reminderTime`, `weekdayExecutionEnd`, `planStartTime`, `planEndTime`) dùng `z.preprocess` để chuẩn hóa `null`, `undefined` hoặc `""` về giá trị mặc định hợp lệ (ví dụ: `"11:00"` cho `saturdayReportTime`, `"16:00"` cho `reportTime`, `"23:00"` cho `reminderTime`, `"07:00"` cho `weekdayExecutionEnd`) trước khi validate regex `HH:mm`.
+  - Hoặc nếu nghiệp vụ cho phép lưu `null` khi tắt `sundayFullBackup`, thì đổi schema sang `.nullable().optional()` và kiểm tra lại Prisma schema + logic planner có xử lý an toàn giá trị `null` không.
+- **Frontend (trước khi `POST`/`PUT` policy):**
+  - Normalize toàn bộ các field thời gian trong payload builder: nếu field bị ẩn hoặc rỗng thì gán giá trị mặc định hợp lệ, không bao giờ gửi `null` lên field backend đang yêu cầu `string`.
+
+### 2. Sửa lỗi `Cannot read properties of null (reading 'reset')` và lỗi không tự cập nhật bảng (phải F5) cho cả **Chính sách**, **Worker**, và **Kho lưu trữ**
+- **Rà soát toàn bộ các submit handler (`createPolicy`, `updatePolicy`, `createWorker`, `updateWorker`, `createStorage`, `updateStorage`):**
+  - **Tuyệt đối không gọi `e.currentTarget.reset()` sau `await`** (vì trong React, `e.currentTarget` có thể bị `null` sau khi qua `await` hoặc khi modal/form đã unmount/re-render).
+  - Thay bằng 1 trong 2 cách an toàn:
+    - Chuyển sang `useRef<HTMLFormElement>(null)` cho từng form và gọi `formRef.current?.reset()` (có optional chaining), **hoặc**
+    - Dùng controlled state rồi reset state về giá trị mặc định sau khi API trả về thành công.
+- **Đảm bảo tạo/sửa xong phải hiện ngay trên bảng mà không cần F5:**
+  - Reset `error` và `message` cũ trước mỗi lần gọi API.
+  - Sau khi `POST`/`PUT`/`DELETE` thành công:
+    - Đóng popup/modal (nếu đang sửa).
+    - Gọi `await load()` (hoặc refetch đúng API danh sách tương ứng) và đảm bảo backend trả về đầy đủ object kèm relation (ví dụ `databaseLinks` cho policy) để UI render ngay dữ liệu mới.
+    - Kiểm tra nếu frontend đang dùng filter (ví dụ theo môi trường `selectedEnv`) thì đảm bảo record mới tạo vẫn khớp bộ lọc hoặc tự động cập nhật state danh sách ngay lập tức, không nuốt lỗi trong `catch` của `load()`.
+
+Hãy liệt kê các file frontend/backend bạn sẽ sửa trước khi áp dụng, sau đó tiến hành cập nhật code và kiểm tra lại luồng Tạo → Hiện ngay trên bảng → Sửa → Xóa cho cả 3 mục: Chính sách, Worker, Kho lưu trữ.
+
+## Task 7
+Bạn đang làm việc trong dự án backup database gồm control plane, dashboard và work agent (Node.js, ES modules). Hỗ trợ PostgreSQL, MySQL, MongoDB. Luồng mỗi job: dump → SHA-256 → verify (restore thử) → upload lên MinIO ở server khác.
+
+Mục tiêu:
+A. Giảm tổng thời gian của luồng.
+B. Planner ước lượng thời gian backup từng DB, lưu vào database, hiển thị trên dashboard.
+C. Chỉ bản backup verify đạt mới được upload lên MinIO.
+
+BƯỚC 0 - Khảo sát, chưa sửa code
+Đọc các file *.executor.js, *.dispatcher.js, backup-executor.interface.js. Tìm code upload MinIO, planner/scheduler, API giữa control plane và agent, schema database và dashboard. Trình bày luồng hiện tại kèm kế hoạch sửa. Chờ tôi duyệt rồi mới code. Nếu thiếu thông tin thì hỏi, không tự đoán.
+
+BƯỚC 1 - Đo thời gian
+Ghi lại thời gian từng pha (dump, checksum, verify, upload), dung lượng dữ liệu nguồn và dung lượng file backup của mỗi job. Cần có số liệu trước khi tối ưu.
+
+BƯỚC 2 - Quy tắc verify và upload (bắt buộc)
+- Chạy nối tiếp. Chỉ upload khi verify trả về overallStatus = PASSED.
+- Backup sai (lệch kích thước hoặc checksum, restore lỗi do dữ liệu, lệch số bảng/collection): đánh dấu FAILED, không upload.
+- Không verify được do hạ tầng (server verify mất kết nối, hết đĩa, timeout): đánh dấu VERIFY_ERROR, giữ file local và thử lại, không upload.
+- Upload lỗi: giữ file local, chỉ thử lại bước upload.
+- Chỉ xóa file local của bản đạt sau khi đã kiểm tra object trên MinIO.
+
+BƯỚC 3 - Tối ưu
+- SHA-256: với MySQL và MongoDB, tính hash trong lúc ghi file (MongoDB dùng --archive ra stdout). PostgreSQL vẫn giữ --file để pg_restore song song hiệu quả.
+- PostgreSQL: dùng --compress=zstd:3 nếu pg_dump và pg_restore từ bản 16 (kiểm tra build có hỗ trợ zstd), ngược lại --compress=1. Thêm --jobs cho pg_restore, cấu hình được.
+- MySQL: trong verification-mysql, bỏ file trung gian verification.sql, lọc dump và pipe thẳng vào mysql. Xử lý theo Buffer, chỉ sửa các dòng CREATE DATABASE, DROP DATABASE, USE; mọi dòng khác giữ nguyên từng byte (code hiện tại làm hỏng ký tự UTF-8 nằm ở ranh giới chunk). Vẫn phải chặn USE tới database lạ: khi lỗi, dừng tiến trình mysql ngay, không để lệnh nào chạy vào DB nguồn.
+- MongoDB: cho cấu hình --numParallelCollections và --numInsertionWorkersPerCollection.
+- MinIO: multipart upload, cho cấu hình partSize và số part đồng thời. Kiểm tra kích thước object sau upload, lưu SHA-256 vào metadata.
+- Verify: cho phép cấu hình connection của server verify riêng. Số bảng kỳ vọng vẫn lấy từ DB nguồn, restore và xóa DB tạm trên server verify.
+- Giới hạn số job chạy đồng thời để không nghẽn CPU, đĩa, mạng.
+- Chưa chuyển sang mydumper hay pg_dump định dạng directory; chỉ đề xuất nếu số đo cho thấy cần.
+
+BƯỚC 4 - Ước lượng thời gian
+- Agent thu thập dung lượng dữ liệu không tính index: PostgreSQL dùng pg_table_size của các bảng, MySQL dùng information_schema.tables.data_length, MongoDB dùng dbStats.dataSize. Gửi về control plane.
+- Planner tính riêng từng pha theo trung vị tốc độ của các job thành công gần nhất của DB đó. Dump và restore tính theo dung lượng nguồn; checksum và upload tính theo dung lượng file backup (suy từ tỷ lệ nén trong lịch sử).
+- Tổng = dump + checksum + verify + upload. Nếu checksum đã tính lúc dump thì không cộng riêng.
+- Chưa đủ 3 job: dùng lịch sử cùng engine trên cùng agent, rồi mới tới giá trị mặc định cấu hình được, độ tin cậy LOW.
+- Đổi cấu hình nén hoặc số luồng thì không dùng lẫn lịch sử cũ.
+- Lưu vào database: ước lượng từng pha, tổng, khoảng min-max, độ tin cậy, thời gian thực tế. Viết migration theo ORM đang dùng.
+- Dashboard: hiển thị thời gian dự kiến của từng DB, trạng thái, pha đang chạy, thời gian đã trôi qua, so sánh dự kiến với thực tế. Quá dự kiến thì báo "lâu hơn dự kiến".
+- Lỗi khi ước lượng không được làm hỏng job backup.
+
+Yêu cầu chung
+- Giữ tương thích với bản backup cũ.
+- Không đưa mật khẩu vào log hoặc tham số dòng lệnh.
+- Giữ cơ chế xóa file tạm và DB tạm khi lỗi.
+- Viết test cho estimator, bộ lọc MySQL (có dữ liệu tiếng Việt, emoji, ranh giới chunk), và kiểm tra rằng bản FAILED hoặc VERIFY_ERROR không bao giờ được upload.
+- Làm từng bước, sau mỗi bước báo cáo thay đổi và số đo trước/sau.

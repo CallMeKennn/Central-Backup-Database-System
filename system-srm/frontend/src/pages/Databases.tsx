@@ -203,8 +203,8 @@ export function Databases({ initialSearch = "" }: { initialSearch?: string }) {
     <>
       <div className="mb-[25px] flex items-center justify-between max-[700px]:items-start max-[700px]:gap-3">
         <div>
-          <p className="mb-2 text-[10px] font-bold tracking-[1.2px] text-[#6d8dc8]">INVENTORY</p>
-          <h1 className="mb-[7px] text-[25px] font-semibold tracking-[-0.6px] text-[#172235] max-[700px]:text-[21px]">Databases</h1>
+          <p className="mb-2 text-[10px] font-bold tracking-[1.2px] text-[#6d8dc8]">DANH MỤC</p>
+          <h1 className="mb-[7px] text-[25px] font-semibold tracking-[-0.6px] text-[#172235] max-[700px]:text-[21px]">Cơ sở dữ liệu</h1>
           <p className="m-0 text-xs text-[#8b97a8]">
             Manage database instances and authenticated connection status.
           </p>

@@ -1,9 +1,76 @@
-import { spawn } from "node:child_process";
+import { spawn, execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdir, mkdtemp, writeFile, rm, stat, open } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
+
+const execFileAsync = promisify(execFile);
+let cachedZstdSupport = null;
+
+async function detectMajorVersion(command) {
+  try {
+    const { stdout } = await execFileAsync(command, ["--version"], {
+      windowsHide: true,
+      timeout: 5000,
+    });
+    const match = String(stdout).match(/(\d+)\.\d+/);
+    return match ? Number(match[1]) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function detectZstdBuildSupport() {
+  if (cachedZstdSupport !== null) return cachedZstdSupport;
+
+  const [dumpMajor, restoreMajor] = await Promise.all([
+    detectMajorVersion("pg_dump"),
+    detectMajorVersion("pg_restore"),
+  ]);
+
+  if (dumpMajor < 16 || restoreMajor < 16) {
+    cachedZstdSupport = false;
+    return false;
+  }
+
+  // Verify both pg_dump and pg_restore binaries actually support zstd compression.
+  // Passing --compress=zstd:3 with an unreachable loopback port makes pg_dump validate
+  // the compression spec before attempting network I/O; unsupported builds fail with
+  // "this build does not support compression with zstd" / "unsupported compression".
+  try {
+    const probeArgs = [
+      "--compress=zstd:3",
+      "--no-password",
+      "--host=127.0.0.1",
+      "--port=1",
+      "--username=probe",
+      "--dbname=probe",
+    ];
+    const probeResult = await execFileAsync("pg_dump", probeArgs, {
+      windowsHide: true,
+      timeout: 5000,
+    }).catch((err) => ({ stdout: err.stdout || "", stderr: err.stderr || "" }));
+    const combined = `${probeResult.stdout}\n${probeResult.stderr}`;
+    cachedZstdSupport = !/not supported|unsupported compression|invalid value for option.*compress/i.test(
+      combined,
+    );
+  } catch {
+    cachedZstdSupport = false;
+  }
+
+  return cachedZstdSupport;
+}
+
+export async function resolvePostgresCompressFlag(requested = "auto") {
+  const mode = String(requested || "auto").trim().toLowerCase();
+  if (mode !== "auto") {
+    return mode;
+  }
+  const hasZstd = await detectZstdBuildSupport();
+  return hasZstd ? "zstd:3" : "1";
+}
 
 /**
  * Escape các ký tự đặc biệt trong file .pgpass.
@@ -146,6 +213,7 @@ export async function executePostgresBackup(connection, options) {
     outputDir,
     backupFormat = "custom",
     timeoutMs = 3600000,
+    pgCompress = "auto",
   } = options || {};
 
   if (!connection?.connectionString) {
@@ -221,6 +289,7 @@ export async function executePostgresBackup(connection, options) {
       }
     }
 
+    const compressSpec = await resolvePostgresCompressFlag(pgCompress);
     const args = [
       "--host",
       config.host,
@@ -231,6 +300,7 @@ export async function executePostgresBackup(connection, options) {
       "--dbname",
       config.database,
       "--format=custom",
+      `--compress=${compressSpec}`,
       "--no-password",
       "--no-owner",
       "--no-acl",
@@ -238,17 +308,21 @@ export async function executePostgresBackup(connection, options) {
       filePath,
     ];
 
+    const dumpStartedAt = Date.now();
     await runPgDump(args, env, timeoutMs);
+    const dumpMs = Date.now() - dumpStartedAt;
 
     const backupStat = await stat(filePath);
-    const checksum = await calculateChecksum(filePath);
-
     if (!backupStat.isFile() || backupStat.size === 0) {
       throw new Error("Backup file is missing or empty.");
     }
 
+    const checksumStartedAt = Date.now();
+    const checksum = await calculateChecksum(filePath);
+    const checksumMs = Date.now() - checksumStartedAt;
+
     console.log(
-      `[PostgreSQL] Backup completed: ${fileName} (${backupStat.size} bytes)`,
+      `[PostgreSQL] Backup completed: ${fileName} (${backupStat.size} bytes, compress=${compressSpec}, dump=${dumpMs}ms, checksum=${checksumMs}ms)`,
     );
 
     return {
@@ -259,6 +333,11 @@ export async function executePostgresBackup(connection, options) {
       checksum,
       engine: "POSTGRESQL",
       format: "custom",
+      dumpMs,
+      checksumMs,
+      checksumInDump: false,
+      compressionConfig: `pg:${compressSpec}`,
+      parallelismConfig: "dump=1",
       completedAt: new Date().toISOString(),
     };  
   } catch (error) {

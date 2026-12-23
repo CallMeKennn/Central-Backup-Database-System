@@ -30,6 +30,19 @@ export async function publishBackupVerifiedEvent({
   );
   const routingKey = `${ROUTING_KEY_PREFIX}.${env}`;
   const isPassed = Boolean(verifyResult?.passed);
+  const rawVerifyStatus = String(
+    verifyResult?.overallStatus || (isPassed ? "PASSED" : "FAILED"),
+  ).toUpperCase();
+  const verifyStatus = isPassed
+    ? "PASS"
+    : rawVerifyStatus === "VERIFY_ERROR"
+      ? "VERIFY_ERROR"
+      : "FAIL";
+  const jobStatus = isPassed
+    ? "SUCCESS"
+    : rawVerifyStatus === "VERIFY_ERROR"
+      ? "VERIFY_ERROR"
+      : "FAILED";
 
   const jobId = job?.id ?? job?.job_id ?? job?.jobId ?? null;
 
@@ -75,8 +88,8 @@ export async function publishBackupVerifiedEvent({
   const eventPayload = {
     event_id: `evt_${crypto.randomUUID()}`,
     event_type: "backup.job.verified",
-    verify_status: isPassed ? "PASS" : "FAIL",
-    job_status: isPassed ? "SUCCESS" : "FAILED",
+    verify_status: verifyStatus,
+    job_status: jobStatus,
     environment: env,
     worker_id: process.env.WORKER_ID || "unknown-worker",
     job_id: jobId,
@@ -88,8 +101,14 @@ export async function publishBackupVerifiedEvent({
     backup: {
       artifact_key: artifactKey,
       size_bytes: sizeBytes,
+      source_size_bytes: verifyResult?.sourceSizeBytes ?? null,
       checksum,
       duration_ms: verifyResult?.durationMs ?? null,
+      dump_ms: verifyResult?.dumpMs ?? null,
+      checksum_ms: verifyResult?.checksumMs ?? null,
+      verify_ms: verifyResult?.verifyMs ?? null,
+      upload_ms: verifyResult?.uploadMs ?? null,
+      total_duration_ms: verifyResult?.totalDurationMs ?? null,
       verify_message:
         verifyResult?.message ?? (isPassed ? "Verified OK" : "Verify failed"),
       error_message: isPassed

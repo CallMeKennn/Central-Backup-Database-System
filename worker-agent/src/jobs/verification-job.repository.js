@@ -156,13 +156,15 @@ export async function failVerificationJob(
   workerId,
   executionToken,
   errorMessage,
+  status = "FAILED",
 ) {
+  const step = status === "VERIFY_ERROR" ? "VERIFY_ERROR" : "FAILED";
   const result = await dbPool.query(
     `
     UPDATE verification_jobs
     SET
-      status = 'FAILED',
-      current_step = 'FAILED',
+      status = $5::text,
+      current_step = $6::text,
       error_message = $4,
       finished_at = NOW(),
       worker_id = NULL,
@@ -176,7 +178,7 @@ export async function failVerificationJob(
       AND lease_expires_at > NOW()
     RETURNING id
     `,
-    [verificationJobId, workerId, executionToken, errorMessage],
+    [verificationJobId, workerId, executionToken, errorMessage, status, step],
   );
 
   return result.rowCount === 1;

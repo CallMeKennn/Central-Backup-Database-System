@@ -30,13 +30,20 @@ export async function saveVerificationReport(
     "restore_test",
     "table_count_check",
   ];
+  const hasVerifyErrorCheck = checks.some(
+    (check) => check.status === "VERIFY_ERROR",
+  );
   const hasFailedCheck = checks.some((check) => check.status === "FAILED");
   const allRequiredChecksPassed = requiredChecks.every(
     (name) =>
       checks.find((check) => check.name === name)?.status === "PASSED",
   );
   const overallStatus =
-    !hasFailedCheck && allRequiredChecksPassed ? "PASSED" : "FAILED";
+    !hasFailedCheck && !hasVerifyErrorCheck && allRequiredChecksPassed
+      ? "PASSED"
+      : hasVerifyErrorCheck && !hasFailedCheck
+        ? "VERIFY_ERROR"
+        : "FAILED";
 
   const checkStatus = (name) =>
     checks.find((check) => check.name === name)?.status === "PASSED";

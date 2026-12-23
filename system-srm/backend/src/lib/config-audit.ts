@@ -14,6 +14,8 @@ const SECRET_KEYS = new Set([
 ]);
 
 export function sanitizeConfigValue(value: unknown): unknown {
+  if (typeof value === "bigint") return value.toString();
+  if (value instanceof Date) return value.toISOString();
   if (Array.isArray(value)) return value.map(sanitizeConfigValue);
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(

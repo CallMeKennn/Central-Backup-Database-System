@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { verifyPostgresRestore } from "./verification-postgresql.executor.dispatcher.js";
 import { verifyMongoRestore } from "./verification-mongodb.executor.dispatcher.js";
 import { verifyMySQLRestore } from "./verification-mysql.executor.dispatcher.js";
+import { classifyVerificationError } from "../utils/verify-error-classifier.js";
 
 const RESTORE_EXECUTORS = {
   POSTGRESQL: verifyPostgresRestore,
@@ -89,18 +90,37 @@ function addNotConfigured(checks, name, reason) {
   });
 }
 
-function resultFor(engine, checks) {
+function resultFor(engine, checks, startedAtMs, overallOverride = null) {
   const passedRequiredChecks = REQUIRED_CHECKS.every((name) =>
     checks.some((check) => check.name === name && check.status === "PASSED"),
   );
+  const hasVerifyError = checks.some((check) => check.status === "VERIFY_ERROR");
   const hasFailedCheck = checks.some((check) => check.status === "FAILED");
+
+  let overallStatus = "FAILED";
+  if (overallOverride) {
+    overallStatus = overallOverride;
+  } else if (passedRequiredChecks && !hasFailedCheck && !hasVerifyError) {
+    overallStatus = "PASSED";
+  } else if (hasVerifyError && !hasFailedCheck) {
+    overallStatus = "VERIFY_ERROR";
+  }
 
   return {
     engine,
-    overallStatus:
-      passedRequiredChecks && !hasFailedCheck ? "PASSED" : "FAILED",
+    overallStatus,
     checks,
+    durationMs: Math.max(0, Date.now() - startedAtMs),
   };
+}
+
+function addVerifyError(checks, name, evidence, error) {
+  checks.push({
+    name,
+    status: "VERIFY_ERROR",
+    evidence: evidence && typeof evidence === "object" ? evidence : {},
+    error,
+  });
 }
 
 function temporaryDatabaseName(engine, jobId) {
@@ -119,6 +139,7 @@ export async function executeVerification(
   backupResult,
   options = {},
 ) {
+  const startedAtMs = Date.now();
   const checks = [];
   const engine = String(connection?.engine || backupResult?.engine || "")
     .trim()
@@ -158,14 +179,16 @@ export async function executeVerification(
     addNotRun(checks, "table_count_check", "file_exists");
     addNotRun(checks, "record_count_check", "file_exists");
     addNotRun(checks, "random_record_check", "file_exists");
-    return resultFor(engine, checks);
+    return resultFor(engine, checks, startedAtMs);
   }
 
   let fileStat;
   try {
     fileStat = fs.statSync(filePath);
   } catch (error) {
-    addFailed(
+    const classification = classifyVerificationError(error);
+    const recorder = classification === "VERIFY_ERROR" ? addVerifyError : addFailed;
+    recorder(
       checks,
       "file_size",
       {
@@ -205,7 +228,9 @@ export async function executeVerification(
   }
 
   const failedSizeCheck = checks.find(
-    (check) => check.name === "file_size" && check.status === "FAILED",
+    (check) =>
+      check.name === "file_size" &&
+      (check.status === "FAILED" || check.status === "VERIFY_ERROR"),
   );
   if (failedSizeCheck) {
     addNotRun(checks, "checksum_valid", "file_size");
@@ -213,14 +238,19 @@ export async function executeVerification(
     addNotRun(checks, "table_count_check", "file_size");
     addNotRun(checks, "record_count_check", "file_size");
     addNotRun(checks, "random_record_check", "file_size");
-    return resultFor(engine, checks);
+    return resultFor(engine, checks, startedAtMs);
   }
 
   let actualChecksum = null;
+  let checksumVerifyMs = 0;
   try {
+    const checksumStartedAt = Date.now();
     actualChecksum = await calculateSha256(filePath);
+    checksumVerifyMs = Date.now() - checksumStartedAt;
   } catch (error) {
-    addFailed(
+    const classification = classifyVerificationError(error);
+    const recorder = classification === "VERIFY_ERROR" ? addVerifyError : addFailed;
+    recorder(
       checks,
       "checksum_valid",
       {
@@ -242,6 +272,7 @@ export async function executeVerification(
       expected: expectedChecksum || null,
       actual: actualChecksum,
       matched: checksumValid,
+      duration_ms: checksumVerifyMs,
     };
 
     if (checksumValid) {
@@ -256,17 +287,20 @@ export async function executeVerification(
   }
 
   const failedChecksumCheck = checks.find(
-    (check) => check.name === "checksum_valid" && check.status === "FAILED",
+    (check) =>
+      check.name === "checksum_valid" &&
+      (check.status === "FAILED" || check.status === "VERIFY_ERROR"),
   );
   if (failedChecksumCheck) {
     addNotRun(checks, "restore_test", "checksum_valid");
     addNotRun(checks, "table_count_check", "checksum_valid");
     addNotRun(checks, "record_count_check", "checksum_valid");
     addNotRun(checks, "random_record_check", "checksum_valid");
-    return resultFor(engine, checks);
+    return resultFor(engine, checks, startedAtMs);
   }
 
-  const restoreExecutor = RESTORE_EXECUTORS[engine];
+  const restoreExecutors = options.restoreExecutors || RESTORE_EXECUTORS;
+  const restoreExecutor = restoreExecutors[engine];
   const restoreStartedAt = new Date().toISOString();
   let restoreEvidence = {
     target_database: temporaryDatabaseName(engine, options.jobId),
@@ -292,7 +326,7 @@ export async function executeVerification(
     addNotRun(checks, "table_count_check", "restore_test");
     addNotRun(checks, "record_count_check", "restore_test");
     addNotRun(checks, "random_record_check", "restore_test");
-    return resultFor(engine, checks);
+    return resultFor(engine, checks, startedAtMs);
   }
 
   try {
@@ -324,6 +358,7 @@ export async function executeVerification(
       });
     }
   } catch (error) {
+    const classification = classifyVerificationError(error);
     restoreEvidence = {
       ...restoreEvidence,
       target_database:
@@ -332,13 +367,14 @@ export async function executeVerification(
       exit_code: error?.exitCode ?? null,
       stderr: error?.stderr || "",
       restore_completed: false,
-      restore_status: "FAILED",
+      restore_status: classification,
     };
-    addFailed(
+    const recorder = classification === "VERIFY_ERROR" ? addVerifyError : addFailed;
+    recorder(
       checks,
       "restore_test",
       restoreEvidence,
-      errorRecord(error, "RESTORE_FAILED"),
+      errorRecord(error, classification === "VERIFY_ERROR" ? "VERIFY_INFRA_ERROR" : "RESTORE_FAILED"),
     );
   }
 
@@ -347,7 +383,7 @@ export async function executeVerification(
     addNotRun(checks, "table_count_check", "restore_test");
     addNotRun(checks, "record_count_check", "restore_test");
     addNotRun(checks, "random_record_check", "restore_test");
-    return resultFor(engine, checks);
+    return resultFor(engine, checks, startedAtMs);
   }
 
   const expectedCount = Number(restoreEvidence.expected_table_count);
@@ -387,5 +423,9 @@ export async function executeVerification(
     addNotRun(checks, "random_record_check", "table_count_check");
   }
 
-  return resultFor(engine, checks);
+  const finalResult = resultFor(engine, checks, startedAtMs);
+  return {
+    ...finalResult,
+    checksumVerifyMs,
+  };
 }
