@@ -39,6 +39,25 @@ function addDays(dateValue, days) {
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
 }
 
+function localDate(value) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(value));
+}
+
+function backupWindow(runDate, startTime, endTime) {
+  const startMinutes = minutes(startTime);
+  const endMinutes = minutes(endTime);
+  const endDate = endMinutes <= startMinutes ? addDays(runDate, 1) : runDate;
+  return {
+    start: `${runDate}T${startTime}:00+07:00`,
+    end: `${endDate}T${endTime}:00+07:00`,
+  };
+}
+
 async function getPolicies() {
   const result = await metadataPool.query(`
     SELECT
@@ -54,6 +73,10 @@ async function getPolicies() {
       policy.sunday_execution_end,
       policy.sunday_full_backup,
       policy.sunday_full_day_window,
+      policy.created_at,
+      policy.same_day_execution,
+      policy.backup_start_time,
+      policy.backup_end_time,
       COALESCE(
         json_agg(
           json_build_object(
@@ -83,25 +106,26 @@ async function getEstimate(databaseId, backupType) {
   });
 }
 
-async function upsertPolicyBatch(policy, runDate, backupType, status, windowStart, windowEnd) {
+async function upsertPolicyBatch(policy, planDate, runDate, backupType, status, windowStart, windowEnd) {
   const batchResult = await metadataPool.query(`
     INSERT INTO backup_batches (
-      id, policy_id, environment, run_date, backup_type, status,
+      id, policy_id, environment, plan_date, run_date, backup_type, status,
       window_start, window_end, is_override, created_by, created_at, updated_at
     )
     VALUES (
-      $1, $2, $3::config_environment, $4::date, $5::backup_type, $6::backup_batch_status,
-      $7::timestamptz, $8::timestamptz, false, 'policy-planner', NOW(), NOW()
+      $1, $2, $3::config_environment, $4::date, $5::date, $6::backup_type, $7::backup_batch_status,
+      $8::timestamptz, $9::timestamptz, false, 'policy-planner', NOW(), NOW()
     )
     ON CONFLICT (policy_id, run_date, backup_type) WHERE policy_id IS NOT NULL
     DO UPDATE SET
       status = CASE WHEN backup_batches.is_override THEN backup_batches.status ELSE EXCLUDED.status END,
+      plan_date = CASE WHEN backup_batches.is_override THEN backup_batches.plan_date ELSE EXCLUDED.plan_date END,
       window_start = CASE WHEN backup_batches.is_override THEN backup_batches.window_start ELSE EXCLUDED.window_start END,
       window_end = CASE WHEN backup_batches.is_override THEN backup_batches.window_end ELSE EXCLUDED.window_end END,
       updated_at = NOW()
     RETURNING id
   `, [
-    cuid(), policy.id, policy.environment, runDate, backupType, status,
+    cuid(), policy.id, policy.environment, planDate, runDate, backupType, status,
     windowStart, windowEnd,
   ]);
   const batchId = batchResult.rows[0].id;
@@ -179,14 +203,18 @@ export async function runPlannerOnce(now = new Date()) {
           skippedCount++;
           continue;
         }
-        const runDate = addDays(local.date, 1);
+        const planDate = local.date;
+        const runDate = policy.same_day_execution ? planDate : addDays(planDate, 1);
+        const createdBeforeRunDate = planDate < localDate(policy.created_at);
+        const window = backupWindow(runDate, policy.backup_start_time || "23:00", policy.sunday_full_day_window ? "23:59" : (policy.backup_end_time || policy.sunday_execution_end));
         await upsertPolicyBatch(
           policy,
+          planDate,
           runDate,
           "FULL",
-          "READY",
-          `${runDate}T00:00:00+07:00`,
-          `${runDate}T${policy.sunday_full_day_window ? "23:59" : policy.sunday_execution_end}:00+07:00`,
+          createdBeforeRunDate ? "SKIPPED" : "READY",
+          window.start,
+          window.end,
         );
         createdCount++;
         continue;
@@ -202,18 +230,21 @@ export async function runPlannerOnce(now = new Date()) {
           skippedCount++;
           continue;
         }
-        const runDate = addDays(local.date, 1);
+        const planDate = local.date;
+        const runDate = policy.same_day_execution ? planDate : addDays(planDate, 1);
+        const window = backupWindow(runDate, policy.backup_start_time || "23:00", policy.backup_end_time || policy.weekday_execution_end);
         const status =
-          local.day === "MON" && policy.monday_skip_incremental
+          planDate < localDate(policy.created_at) || (local.day === "MON" && policy.monday_skip_incremental)
             ? "SKIPPED"
             : "READY";
         await upsertPolicyBatch(
           policy,
+          planDate,
           runDate,
           "INCREMENTAL",
           status,
-          `${runDate}T00:00:00+07:00`,
-          `${runDate}T${policy.weekday_execution_end}:00+07:00`,
+          window.start,
+          window.end,
         );
         createdCount++;
       }

@@ -320,3 +320,41 @@ Hãy đọc codebase hiện tại của `system-srm` (frontend trang/tab Lịch 
 
 ### 8. Output yêu cầu
 - Liệt kê các file backend/frontend thay đổi, giải thích ngắn gọn nguyên nhân lệch estimate giữa 2 tag, và nêu cách test nhanh cho từng luồng (đặc biệt luồng `Skip` đồng bộ 2 bảng và gửi Telegram có PDF).
+
+## Task 10
+Đọc toàn bộ codebase `system-srm` (frontend trang/tab Lịch tuần, Job backup, API client, và backend `schedule_policies`, `backup_batches`, `backup_jobs`, `backup_duration_estimates`, planner/scheduler, `telegram.notifier.js`, `weekly-notification.worker.js`, PDF exporter) và sửa triệt để các yêu cầu sau theo múi giờ `Asia/Ho_Chi_Minh`:
+
+1. Chống auto-run / backfill sai khi tạo chính sách:
+   - Khi tạo chính sách mới vào giữa tuần (VD: Thứ 5, 24/12/2026), TUYỆT ĐỐI KHÔNG tự chạy job quá khứ và KHÔNG gửi báo cáo ngay lúc save.
+   - Mọi ngày trước ngày tạo trong tuần đó (21/12, 22/12, 23/12) phải ở trạng thái `SKIPPED` (không tạo/không chạy job).
+   - Khi vừa tạo chính sách cho ngày hiện tại, tạo 2 job trong bảng `Job backup` ở trạng thái `PENDING` thuộc khung lập kế hoạch (`08:30–14:45`), KHÔNG để mặc định `QUEUED` mù nếu chưa qua planner.
+
+2. Vòng đời & Telegram hooks theo mốc thời gian:
+   - `reportTime` (VD 14:50): gửi Telegram thông báo kế hoạch backup job tiếp theo.
+   - `reminderTime` (VD 14:55): gửi Telegram nhắc sắp đến giờ backup.
+   - `backupStartTime` (VD 15:00): bắt đầu chạy các job cần chạy của ngày đó.
+   - Sau từng DB (thành công hoặc thất bại): gửi Telegram báo trạng thái từng DB.
+   - Sau `backupEndTime` (VD 15:10): gửi Telegram kết quả ngày kèm file `.PDF` đính kèm.
+   - Mọi nơi gửi Telegram đều phải guard `chat_id` hợp lệ (tránh lỗi 400 `chat_id is empty`).
+
+3. Chính sách `sameDayExecution` + Validation 2 chế độ + Cảnh báo 07:30–17:30:
+   - Thêm selectbox/checkbox `sameDayExecution` (true = cùng ngày D, false = sang ngày D+1) và range giờ backup (`backupStartTime` – `backupEndTime`).
+   - Chế độ `true`: bắt buộc `planStart < planEnd <= reportTime <= reminderTime <= backupStart` (sai thứ tự báo lỗi ngay).
+   - Chế độ `false`: `backupStart` mặc định ở `D+1`; nếu `reminderTime >= planStart` (VD 08:30 và 23:00) thì `reminderTime` ở `D`; nếu `reminderTime < planStart` (VD 08:30 và 00:00) thì `reminderTime` ở `D+1` cùng `backupStart`. Vẫn giữ thứ tự thực tế và chặn `reminderTime` (ở `D+1`) vượt/trùng `backupStart`.
+   - Nếu `backupStartTime – backupEndTime` (hỗ trợ qua đêm) giao với `07:30–17:30`, hiện cảnh báo đỏ kèm icon warning và yêu cầu xác nhận trước khi lưu.
+
+4. Bảng "Batch backup trong tuần" (đủ 7 ngày T2 → CN, VD 21/12 → 27/12):
+   - Mỗi record hiển thị: `Ngày lập plan` (`planDate`), `Ngày chạy backup thực tế` (`backupDate`), nhãn `(D)` hoặc `(D+1)`.
+   - Cột `Nguồn`: tiếng Việt (`Toàn phần` / `Gia tăng`) + CSS badge (`background-color`, `padding`, `border`, `border-radius`).
+   - Quy tắc `SKIP`: nếu bật `Full Chủ nhật` thì `Thứ 2` bắt buộc `SKIP` (không tạo plan/chạy sang T3); các ngày trước ngày tạo policy cũng `SKIP`; record đã `SKIP` disable nút `Skip` chống skip trùng.
+   - Bấm `Skip` ở Batch phải đồng bộ toàn bộ job của ngày đó trong bảng `Ước lượng thời gian` sang `SKIPPED`.
+   - Đổi tên nút: `Gửi lại báo cáo` -> `Gửi lại Plan backup` (gửi kế hoạch); `Gửi lại tổng kết` -> `Gửi lại báo cáo` (gửi nội dung dạng bảng + file `.PDF`).
+   - Enable/disable nút theo mốc thời gian: ngày quá khứ bật 2 nút gửi lại & tắt `Skip`; ngày hiện tại (chưa tới giờ backup) và ngày tương lai tắt 2 nút gửi lại & bật `Skip`.
+   - Phân biệt 2 chế độ trên danh sách tuần: `sameDayExecution = true` hiển thị `T2 -> CN` (T2 `SKIP` nếu Full CN); `sameDayExecution = false` phản ánh độ trễ `D -> D+1` (T2 `SKIP` -> plan đầu từ T3 chạy sáng T4, nối tới plan CN Full chạy sáng T2 tuần sau), kèm 2 cột ngày rõ ràng.
+
+5. Bảng "Ước lượng thời gian", Tag Job backup & Thông tin lịch tuần:
+   - Bỏ cột `Thời lượng verify` khỏi bảng `Ước lượng thời gian` (mặc định).
+   - Thống nhất 1 hàm/service tính duration duy nhất để thời gian dự kiến giữa Tag Job backup và bảng `Ước lượng thời gian` khớp nhau.
+   - Thêm `Thời gian bắt đầu backup` (và khung giờ backup) vào khối `Thông tin lịch tuần`.
+
+6. Output: liệt kê file sửa, giải thích ngắn gọn nguyên nhân 3 lỗi hiện tại (22/23/24 và 6 record), và hướng dẫn test nhanh (bao gồm cách giả lập/trigger mốc `14:50/14:55/15:00/15:10` khi `now` đã qua `16:35`).

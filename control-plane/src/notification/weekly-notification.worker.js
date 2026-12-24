@@ -197,25 +197,6 @@ async function sendPlanNotifications(local, policy, environment) {
     return { sent: 0 };
   }
 
-  const runDateForReport =
-    local.day === "SAT"
-      ? (() => {
-          const date = new Date(`${local.date}T00:00:00+07:00`);
-          date.setUTCDate(date.getUTCDate() + 1);
-          return date.toISOString().slice(0, 10);
-        })()
-      : local.day === "MON"
-        ? (() => {
-            const date = new Date(`${local.date}T00:00:00+07:00`);
-            date.setUTCDate(date.getUTCDate() + 1);
-            return date.toISOString().slice(0, 10);
-          })()
-        : (() => {
-            const date = new Date(`${local.date}T00:00:00+07:00`);
-            date.setUTCDate(date.getUTCDate() + 1);
-            return date.toISOString().slice(0, 10);
-          })();
-
   const backupType = local.day === "SAT" ? "FULL" : "INCREMENTAL";
   let sent = 0;
 
@@ -224,11 +205,11 @@ async function sendPlanNotifications(local, policy, environment) {
       SELECT *
       FROM backup_batches
       WHERE environment = $1::config_environment
-        AND run_date = $2::date
+        AND plan_date = $2::date
         AND backup_type = $3::backup_type
       LIMIT 1
       `,
-      [environment, runDateForReport, backupType],
+      [environment, local.date, backupType],
     );
 
   if (batchResult.rowCount === 0) return { sent: 0 };
@@ -238,7 +219,7 @@ async function sendPlanNotifications(local, policy, environment) {
   const idempotency = await alreadySent({
     environment,
     notificationType: "PLAN_REPORT",
-    runDate: runDateForReport,
+    runDate: batch.run_date,
     payload: report,
   });
   if (idempotency.sent) return { sent: 0 };
@@ -250,7 +231,7 @@ async function sendPlanNotifications(local, policy, environment) {
   await recordSent({
     environment,
     notificationType: "PLAN_REPORT",
-    runDate: runDateForReport,
+    runDate: batch.run_date,
     payloadHash: idempotency.payloadHash,
     telegramMessageId: messageId,
   });
@@ -440,11 +421,26 @@ export async function runWeeklyNotificationOnce(now = new Date()) {
 
   for (const environment of ["UAT", "PROD"]) {
     const policyResult = await metadataPool.query(
-      `SELECT * FROM weekly_backup_policies WHERE environment = $1::config_environment`,
+      `
+      SELECT report_time, saturday_report_time, reminder_time,
+             reminder_enabled, daily_summary_enabled, worker_count_override,
+             plan_start_time, backup_start_time, backup_end_time,
+             same_day_execution
+      FROM schedule_policies
+      WHERE environment = $1::config_environment AND is_enabled = TRUE
+      ORDER BY created_at DESC
+      LIMIT 1
+      `,
       [environment],
     );
+    const fallbackResult = policyResult.rowCount === 0
+      ? await metadataPool.query(
+        `SELECT * FROM weekly_backup_policies WHERE environment = $1::config_environment`,
+        [environment],
+      )
+      : { rows: [] };
     const policy =
-      policyResult.rows[0] || {
+      policyResult.rows[0] || fallbackResult.rows[0] || {
         report_time: "16:00",
         saturday_report_time: "11:00",
         reminder_time: "23:00",

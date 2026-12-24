@@ -97,6 +97,33 @@ function escapeHtml(value) {
     .replace(/>/g, "&gt;");
 }
 
+function createPdfDocument(title, rows) {
+  const clean = (value) => String(value ?? "—").replace(/[\\()]/g, "\\$&").replace(/[^\x20-\x7e]/g, "?");
+  const lines = [title, ...rows];
+  const content = ["BT", "/F1 9 Tf", "40 800 Td", ...lines.flatMap((line, index) => [
+    `(${clean(line)}) Tj`,
+    index < lines.length - 1 ? "0 -14 Td" : "",
+  ]), "ET"].filter(Boolean).join("\n");
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+  objects.forEach((object, index) => {
+    offsets[index + 1] = pdf.length;
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let index = 1; index <= objects.length; index++) pdf += `${String(offsets[index]).padStart(10, "0")} 00000 n \n`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return new Blob([pdf], { type: "application/pdf" });
+}
+
 async function sendTelegramPayload(environment, payload, endpoint = "sendMessage") {
   if (!BOT_TOKEN) {
     throw new Error("Missing TELEGRAM_BOT_TOKEN");
@@ -269,9 +296,13 @@ export async function sendDailySummaryTelegram({
     );
   }
 
-  return sendTelegramPayload(environment, {
-    text: lines.join("\n"),
-    parse_mode: "HTML",
-    disable_web_page_preview: true,
-  });
+  const pdfRows = items.map((item) => [
+    `${item.database_name || "—"} | Backup: ${statusVietnamese(item.status)} | Verify: ${statusVietnamese(item.verification_status)}`,
+    `Thời lượng: ${item.actual_duration || "—"} | Lưu trữ: ${item.storage_bucket || "—"}`,
+  ]).flat();
+  const form = new FormData();
+  form.set("document", createPdfDocument("DAILY BACKUP SUMMARY", pdfRows), `backup-summary-${String(runDate).slice(0, 10)}.pdf`);
+  form.set("caption", lines.join("\n"));
+  form.set("parse_mode", "HTML");
+  return sendTelegramPayload(environment, form, "sendDocument");
 }

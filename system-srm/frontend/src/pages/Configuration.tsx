@@ -65,6 +65,30 @@ function backupRangeWarning(startTime: string, endTime: string) {
     : "";
 }
 
+function scheduleOrderError({ sameDay, planStart, planEnd, report, reminder, backupStart, reminderEnabled }: {
+  sameDay: boolean;
+  planStart: string;
+  planEnd: string;
+  report: string;
+  reminder: string;
+  backupStart: string;
+  reminderEnabled: boolean;
+}) {
+  const start = timeToMinutes(planStart);
+  const end = timeToMinutes(planEnd);
+  const reportMinutes = timeToMinutes(report);
+  const reminderMinutes = timeToMinutes(reminder);
+  const backupMinutes = timeToMinutes(backupStart);
+  if (start >= end || end > reportMinutes) return "Thứ tự phải là planStart < planEnd <= reportTime.";
+  if (reminderEnabled && sameDay && (reportMinutes > reminderMinutes || reminderMinutes > backupMinutes)) {
+    return "Chế độ cùng ngày yêu cầu reportTime <= reminderTime <= backupStartTime.";
+  }
+  if (reminderEnabled && !sameDay && reminderMinutes < start && reminderMinutes >= backupMinutes) {
+    return "Ở chế độ D+1, reminderTime sau nửa đêm phải trước backupStartTime.";
+  }
+  return "";
+}
+
 function DatabaseMultiSelect({
   databases,
   value,
@@ -178,6 +202,7 @@ export function Configuration() {
   const [sundayFullBackup, setSundayFullBackup] = useState(true);
   const [backupStartTime, setBackupStartTime] = useState("23:00");
   const [backupEndTime, setBackupEndTime] = useState("07:00");
+  const [sameDayExecution, setSameDayExecution] = useState(false);
   const [selectedPolicyId, setSelectedPolicyId] = useState("");
   const storageFormRef = useRef<HTMLFormElement>(null);
   const workerFormRef = useRef<HTMLFormElement>(null);
@@ -224,6 +249,19 @@ export function Configuration() {
     e.preventDefault();
     resetNotice();
     const form = new FormData(e.currentTarget);
+    const orderError = scheduleOrderError({
+      sameDay: sameDayExecution,
+      planStart: normalizeTime(form.get("planStartTime"), "08:30"),
+      planEnd: normalizeTime(form.get("planEndTime"), "15:00"),
+      report: normalizeTime(form.get("reportTime"), "16:00"),
+      reminder: normalizeTime(form.get("reminderTime"), "23:00"),
+      backupStart: backupStartTime,
+      reminderEnabled,
+    });
+    if (orderError) {
+      setError(orderError);
+      return;
+    }
     try {
       await postJson("/config/storage-targets", {
         code: form.get("code"),
@@ -311,6 +349,7 @@ export function Configuration() {
         weekdayExecutionEnd: normalizeTime(backupEndTime, "07:00"),
         backupStartTime: normalizeTime(backupStartTime, "23:00"),
         backupEndTime: normalizeTime(backupEndTime, "07:00"),
+        sameDayExecution,
         sundayFullBackup,
         sundayFullDayWindow: true,
         timezone: "Asia/Ho_Chi_Minh",
@@ -324,6 +363,7 @@ export function Configuration() {
       setSundayFullBackup(true);
       setBackupStartTime("23:00");
       setBackupEndTime("07:00");
+      setSameDayExecution(false);
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Tạo chính sách lịch thất bại");
@@ -544,6 +584,15 @@ export function Configuration() {
                   }}
                 />
                 Backup Full Chủ nhật
+              </label>
+              <label className="flex items-center gap-2 text-xs">
+                <input
+                  name="sameDayExecution"
+                  type="checkbox"
+                  checked={sameDayExecution}
+                  onChange={(e) => setSameDayExecution(e.target.checked)}
+                />
+                Chạy backup cùng ngày lập plan (D); bỏ chọn để chạy D+1
               </label>
               <label className="flex items-center gap-2 text-xs">
                 <input
@@ -842,6 +891,7 @@ function PolicyEditModal({ row, databases, onSubmit }: { row: any; databases: an
   const [editSundayFull, setEditSundayFull] = useState(row.sundayFullBackup !== false);
   const [editBackupStart, setEditBackupStart] = useState(row.backupStartTime || "23:00");
   const [editBackupEnd, setEditBackupEnd] = useState(row.backupEndTime || row.weekdayExecutionEnd || "07:00");
+  const [editSameDay, setEditSameDay] = useState(row.sameDayExecution === true);
   return (
     <form className="grid gap-3" onSubmit={(e) => {
       e.preventDefault();
@@ -854,6 +904,19 @@ function PolicyEditModal({ row, databases, onSubmit }: { row: any; databases: an
         return;
       }
       const form = new FormData(e.currentTarget);
+      const orderError = scheduleOrderError({
+        sameDay: editSameDay,
+        planStart: normalizeTime(form.get("planStartTime"), row.planStartTime || "08:30"),
+        planEnd: normalizeTime(form.get("planEndTime"), row.planEndTime || "15:00"),
+        report: normalizeTime(form.get("reportTime"), row.reportTime || "16:00"),
+        reminder: normalizeTime(form.get("reminderTime"), row.reminderTime || "23:00"),
+        backupStart: editBackupStart,
+        reminderEnabled: editReminderEnabled,
+      });
+      if (orderError) {
+        window.alert(orderError);
+        return;
+      }
       void onSubmit({
         name: form.get("name"),
         environment: form.get("environment"),
@@ -877,6 +940,7 @@ function PolicyEditModal({ row, databases, onSubmit }: { row: any; databases: an
         weekdayExecutionEnd: normalizeTime(editBackupEnd, "07:00"),
         backupStartTime: normalizeTime(editBackupStart, "23:00"),
         backupEndTime: normalizeTime(editBackupEnd, "07:00"),
+        sameDayExecution: editSameDay,
         sundayFullBackup: editSundayFull,
         sundayFullDayWindow: true,
         isEnabled: form.get("isEnabled") === "on",
@@ -934,6 +998,7 @@ function PolicyEditModal({ row, databases, onSubmit }: { row: any; databases: an
         setEditSundayFull(e.target.checked);
         if (e.target.checked) setDays((current) => current.filter((day) => day !== "MON"));
       }} /> Backup Full Chủ nhật</label>
+      <label className="text-xs"><input type="checkbox" checked={editSameDay} onChange={(e) => setEditSameDay(e.target.checked)} /> Chạy backup cùng ngày lập plan (D)</label>
       <div className="grid grid-cols-2 gap-2">
         <label className="grid gap-1 text-xs font-medium text-slate-700">
           Giờ bắt đầu backup

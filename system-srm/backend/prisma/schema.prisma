@@ -41,6 +41,7 @@ enum DbStatus {
 }
 
 enum BackupStatus {
+  PENDING
   QUEUED
   RUNNING
   SUCCESS
@@ -311,6 +312,7 @@ model SchedulePolicy {
   weekdayExecutionEnd   String                   @default("07:00") @map("weekday_execution_end")
   backupStartTime       String                   @default("23:00") @map("backup_start_time")
   backupEndTime         String                   @default("07:00") @map("backup_end_time")
+  sameDayExecution      Boolean                  @default(false) @map("same_day_execution")
   sundayExecutionEnd    String                   @default("23:59") @map("sunday_execution_end")
   sundayFullBackup      Boolean                  @default(true) @map("sunday_full_backup")
   sundayFullDayWindow   Boolean                  @default(true) @map("sunday_full_day_window")
@@ -408,6 +410,7 @@ model BackupBatch {
   policyId       String?           @map("policy_id")
   policy         SchedulePolicy?   @relation(fields: [policyId], references: [id], onDelete: SetNull)
   runDate        DateTime          @map("run_date") @db.Date
+  planDate       DateTime?         @map("plan_date") @db.Date
   backupType     BackupType        @map("backup_type")
   status         BackupBatchStatus @default(PLANNED)
   windowStart    DateTime          @map("window_start") @db.Timestamptz(6)

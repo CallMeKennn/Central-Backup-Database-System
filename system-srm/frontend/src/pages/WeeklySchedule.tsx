@@ -33,6 +33,21 @@ function timeToMinutes(time: string) {
   return hours * 60 + minutes;
 }
 
+function sourceLabel(source: string | null | undefined) {
+  const value = String(source || "").toUpperCase();
+  if (value.includes("FULL")) return "FULL";
+  if (value.includes("INCREMENTAL")) return "INCREMENTAL";
+  if (value === "DB_HISTORY") return "Lịch sử DB";
+  if (value === "ENGINE_AGENT_HISTORY") return "Lịch sử worker";
+  if (value === "DEFAULT_FALLBACK") return "Mặc định";
+  if (value === "DASHBOARD_OVERRIDE") return "Ghi đè";
+  return source || "-";
+}
+
+function typeLabel(type: string) {
+  return String(type).toUpperCase() === "FULL" ? "FULL" : "INCREMENTAL";
+}
+
 function currentWeekDates() {
   const now = vietnamNowParts();
   const [year, month, day] = now.date.split("-").map(Number);
@@ -43,6 +58,17 @@ function currentWeekDates() {
     date.setUTCDate(monday.getUTCDate() + index);
     return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
   });
+}
+
+function vietnamDate(value: string | Date) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date(value));
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
 }
 
 function EnvironmentBadge({ environment }: { environment: string }) {
@@ -69,9 +95,19 @@ function StatusBadge({ status }: { status: string }) {
     VERIFY_ERROR: "border-orange-300 bg-orange-50 text-orange-700",
     SKIPPED: "border-amber-200 bg-amber-50 text-amber-700",
   };
+  const labels: Record<string, string> = {
+    READY: "Sẵn sàng",
+    PENDING: "Chờ xử lý",
+    RUNNING: "Đang chạy",
+    COMPLETED: "Hoàn thành",
+    SUCCESS: "Thành công",
+    FAILED: "Thất bại",
+    VERIFY_ERROR: "Lỗi verify",
+    SKIPPED: "Bỏ qua",
+  };
   return (
     <span className={`inline-flex rounded-md border px-2 py-1 text-[10px] font-bold ${styles[String(status).toUpperCase()] || "border-slate-200 bg-slate-50 text-slate-600"}`}>
-      {status || "-"}
+      {labels[String(status).toUpperCase()] || status || "-"}
     </span>
   );
 }
@@ -118,7 +154,9 @@ export function WeeklySchedule() {
   const databaseIds =
     policy?.databaseLinks?.map((link: any) => link.databaseId) || [];
   const policyBatches = policy
-    ? batches.filter((batch) => batch.policyId === policy.id)
+    ? batches
+      .filter((batch) => batch.policyId === policy.id && currentWeekDates().includes(vietnamDate(batch.planDate || batch.runDate)))
+      .sort((a, b) => new Date(a.runDate).getTime() - new Date(b.runDate).getTime())
     : [];
 
   async function resend(batchId: string, notificationType: string) {
@@ -148,6 +186,14 @@ export function WeeklySchedule() {
     } catch (actionError) {
       setError(actionError instanceof Error ? actionError.message : "Cập nhật batch thất bại");
     }
+  }
+
+  function batchIsPastOrStarted(batch: any) {
+    const today = vietnamNowParts();
+    const runDate = vietnamDate(batch.runDate);
+    if (runDate < today.date) return true;
+    if (runDate > today.date) return false;
+    return timeToMinutes(today.time) >= timeToMinutes(policy?.backupStartTime || "23:00");
   }
 
   return (
@@ -220,6 +266,8 @@ export function WeeklySchedule() {
               <span>Gửi báo cáo ngày thường: <b>{policy.reportTime}</b></span>
               <span>Gửi báo cáo Thứ 7: <b>{policy.saturdayReportTime}</b></span>
               <span>Nhắc trước backup: <b>{policy.reminderEnabled ? policy.reminderTime : "Tắt"}</b></span>
+              <span>Thời gian bắt đầu backup: <b>{policy.backupStartTime || "23:00"}</b></span>
+              <span>Khung giờ backup: <b>{policy.backupStartTime || "23:00"} – {policy.backupEndTime || policy.weekdayExecutionEnd || "07:00"}</b></span>
               <span>Kết thúc backup thường: <b>{policy.weekdayExecutionEnd}</b></span>
               <span>Full Chủ nhật: <b>{policy.sundayFullBackup ? "Có" : "Không"}</b></span>
               <span>Cả ngày Chủ nhật: <b>{policy.sundayFullDayWindow ? "Có" : "Không"}</b></span>
@@ -234,7 +282,7 @@ export function WeeklySchedule() {
             <table className="w-full text-left text-xs">
               <thead>
                 <tr>
-                  {["Database", "Môi trường", "Loại", "Thời gian ước lượng backup", "Ngày backup", "Thời lượng verify", "Nguồn", "Trạng thái", "Thao tác"].map((header) => (
+                  {["Database", "Môi trường", "Loại", "Thời gian ước lượng backup", "Ngày backup", "Nguồn", "Trạng thái", "Thao tác"].map((header) => (
                     <th key={header} className="whitespace-nowrap px-3 py-3">{header}</th>
                   ))}
                 </tr>
@@ -260,7 +308,7 @@ export function WeeklySchedule() {
                     );
                     const batch = policyBatches.find(
                       (item) =>
-                        new Date(item.runDate).toISOString().slice(0, 10) === runDate &&
+                        vietnamDate(item.planDate || item.runDate) === runDate &&
                         item.backupType === type,
                     );
                     const item = batch?.items?.find((row: any) => row.databaseId === databaseId);
@@ -293,13 +341,12 @@ export function WeeklySchedule() {
                       typeof item?.actualDurationMs === "number"
                         ? item.actualDurationMs
                         : null;
-                    const actualVerify = item?.verificationStatus;
 
                     return (
                       <tr key={`${databaseId}-${runDate}`} className="border-t">
                         <td className="px-3 py-3">{database?.databaseName || databaseId}</td>
                         <td className="px-3 py-3"><EnvironmentBadge environment={database?.environment || policy.environment} /></td>
-                        <td className="px-3 py-3">{type === "FULL" ? "Full" : "Incremental"}</td>
+                        <td className="px-3 py-3"><span className={type === "FULL" ? "inline-flex rounded-md border border-violet-200 bg-violet-50 px-2 py-1 text-[10px] font-bold text-violet-700" : "inline-flex rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-[10px] font-bold text-sky-700"}>{typeLabel(type)}</span></td>
                         <td className="px-3 py-3">
                           {inPlanning ? (
                             <span className="animate-pulse rounded-md border border-amber-200 bg-amber-50 px-2 py-1 font-semibold text-amber-700">
@@ -329,15 +376,8 @@ export function WeeklySchedule() {
                             "-"
                           )}
                         </td>
-                        <td className="px-3 py-3">{runDate}</td>
-                        <td className="px-3 py-3">
-                          {inPlanning
-                            ? "Đang tính toán"
-                            : isPast || estimateAllowed
-                              ? actualVerify || (estimate ? `${Math.round(estimate.verifyDurationMs / 60000)} phút` : "-")
-                              : "-"}
-                        </td>
-                        <td className="px-3 py-3">{estimate?.source || "-"}</td>
+                        <td className="px-3 py-3">{batch ? `${vietnamDate(batch.runDate)} (${vietnamDate(batch.runDate) === runDate ? "D" : "D+1"})` : runDate}</td>
+                        <td className="px-3 py-3"><span className="inline-flex rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-bold text-slate-700">{sourceLabel(item?.estimateSource || estimate?.source)}</span></td>
                         <td className="px-3 py-3">
                           {actualStatus ? <StatusBadge status={actualStatus} /> : inPlanning ? <StatusBadge status="PENDING" /> : "-"}
                         </td>
@@ -357,7 +397,7 @@ export function WeeklySchedule() {
             <table className="w-full text-left text-xs">
               <thead>
                 <tr>
-                  {["Ngày chạy", "Môi trường", "Loại", "Trạng thái", "Lý do", "Thao tác"].map((header) => (
+                  {["Ngày lập plan", "Ngày chạy backup", "Môi trường", "Loại", "Nguồn", "Trạng thái", "Lý do", "Thao tác"].map((header) => (
                     <th key={header} className="whitespace-nowrap px-3 py-3">{header}</th>
                   ))}
                 </tr>
@@ -365,9 +405,11 @@ export function WeeklySchedule() {
               <tbody>
                 {policyBatches.map((batch) => (
                   <tr key={batch.id} className="border-t">
-                    <td className="px-3 py-3">{new Date(batch.runDate).toISOString().slice(0, 10)}</td>
+                    <td className="px-3 py-3">{vietnamDate(batch.planDate || batch.runDate)} (D)</td>
+                    <td className="px-3 py-3">{vietnamDate(batch.runDate)} ({vietnamDate(batch.planDate || batch.runDate) === vietnamDate(batch.runDate) ? "D" : "D+1"})</td>
                     <td className="px-3 py-3"><EnvironmentBadge environment={batch.environment} /></td>
-                    <td className="px-3 py-3">{batch.backupType}</td>
+                    <td className="px-3 py-3"><span className={batch.backupType === "FULL" ? "inline-flex rounded-md border border-violet-200 bg-violet-50 px-2 py-1 text-[10px] font-bold text-violet-700" : "inline-flex rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-[10px] font-bold text-sky-700"}>{typeLabel(batch.backupType)}</span></td>
+                    <td className="px-3 py-3"><span className="inline-flex rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-bold text-slate-700">{typeLabel(batch.backupType)}</span></td>
                     <td className="px-3 py-3"><StatusBadge status={batch.status} /></td>
                     <td className="px-3 py-3">
                       {batch.status === "SKIPPED"
@@ -378,23 +420,26 @@ export function WeeklySchedule() {
                       <button
                         type="button"
                         className="mr-2 cursor-pointer rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800"
+                        disabled={batch.status === "SKIPPED" || vietnamDate(batch.runDate) < vietnamNowParts().date}
                         onClick={() => void toggleBatch(batch)}
                       >
-                        {batch.status === "SKIPPED" ? "Bật" : "Skip"}
+                        {batch.status === "SKIPPED" ? "Đã skip" : "Skip"}
                       </button>
                       <button
                         type="button"
                         className="mr-2 cursor-pointer rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700"
+                        disabled={!batchIsPastOrStarted(batch)}
                         onClick={() => void resend(batch.id, "PLAN_REPORT")}
                       >
-                        Gửi lại báo cáo
+                        Gửi lại Plan backup
                       </button>
                       <button
                         type="button"
                         className="cursor-pointer rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700"
+                        disabled={!batchIsPastOrStarted(batch)}
                         onClick={() => void resend(batch.id, "DAILY_SUMMARY")}
                       >
-                        Gửi lại tổng kết
+                        Gửi lại báo cáo
                       </button>
                     </td>
                   </tr>

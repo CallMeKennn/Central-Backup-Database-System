@@ -96,6 +96,7 @@ jobsRouter.post("/", async (req: any, res: any, next: any) => {
     const { databaseId, backupType } = jobSchema.parse(req.body);
     const db = await prisma.databaseInstance.findUnique({
       where: { id: databaseId },
+      include: { durationEstimates: true },
     });
     if (!db) return res.status(404).json({ message: "Database not found" });
     const running = await prisma.backupJob.count({
@@ -112,7 +113,32 @@ jobsRouter.post("/", async (req: any, res: any, next: any) => {
           "Database has no saved connection credentials. Add a connection string or form credentials first.",
       });
     const job = await prisma.backupJob.create({
-      data: { databaseId, backupType, status: "QUEUED" },
+      data: (() => {
+        const estimate = (db as any).durationEstimates?.find?.((row: any) => row.backupType === backupType);
+        const estimatedDumpMs = estimate?.estimatedDumpMs ?? estimate?.backupDurationMs ?? null;
+        const estimatedChecksumMs = estimate?.estimatedChecksumMs ?? 0;
+        const estimatedVerifyMs = estimate?.estimatedVerifyMs ?? estimate?.verifyDurationMs ?? null;
+        const estimatedUploadMs = estimate?.estimatedUploadMs ?? 0;
+        const estimatedTotalMs = estimate?.estimatedTotalMs ?? (
+          estimatedDumpMs == null && estimatedVerifyMs == null
+            ? null
+            : Number(estimatedDumpMs ?? 0) + Number(estimatedChecksumMs) + Number(estimatedVerifyMs ?? 0) + Number(estimatedUploadMs)
+        );
+        return {
+          databaseId,
+          backupType,
+          status: "QUEUED" as const,
+          estimatedDumpMs,
+          estimatedChecksumMs,
+          estimatedVerifyMs,
+          estimatedUploadMs,
+          estimatedTotalMs,
+          estimatedMinMs: estimate?.estimatedMinMs ?? null,
+          estimatedMaxMs: estimate?.estimatedMaxMs ?? null,
+          estimateConfidence: estimate?.confidence ?? null,
+          estimateSource: estimate?.source ?? null,
+        };
+      })(),
     });
     try {
       const orchestratorResponse = await orchestratorRequest<{

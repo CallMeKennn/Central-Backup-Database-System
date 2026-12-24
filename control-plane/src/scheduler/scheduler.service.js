@@ -3,6 +3,19 @@ import { createBackupJobOutbox } from "../dispatcher/outbox/outbox.service.js";
 import { metadataPool } from "../metadata/db.js";
 
 async function ensureDueBatchJobs() {
+  await metadataPool.query(
+    `
+    UPDATE backup_jobs jobs
+    SET status = 'QUEUED', updated_at = NOW(), scheduled_at = COALESCE(jobs.scheduled_at, batches.window_start)
+    FROM backup_batches batches
+    WHERE jobs.batch_id = batches.id
+      AND jobs.status = 'PENDING'
+      AND batches.status IN ('READY', 'RUNNING')
+      AND batches.window_start <= NOW()
+      AND batches.window_end >= NOW()
+    `,
+  );
+
   const result = await metadataPool.query(
     `
     WITH due_batches AS (

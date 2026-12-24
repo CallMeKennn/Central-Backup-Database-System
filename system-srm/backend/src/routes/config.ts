@@ -278,7 +278,7 @@ const normalizedTime = (fallback: string) =>
     z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
   );
 
-const policySchema = z.object({
+const policySchemaBase = z.object({
   name: z.string().trim().min(1).max(200),
   environment: environmentSchema,
   databaseIds: z.array(z.string().trim().min(1)).min(1),
@@ -294,10 +294,35 @@ const policySchema = z.object({
   weekdayExecutionEnd: normalizedTime("07:00"),
   backupStartTime: normalizedTime("23:00"),
   backupEndTime: normalizedTime("07:00"),
+  sameDayExecution: z.boolean().default(false),
   sundayFullBackup: z.boolean().default(true),
   sundayFullDayWindow: z.boolean().default(true),
   timezone: z.literal("Asia/Ho_Chi_Minh").default("Asia/Ho_Chi_Minh"),
   isEnabled: z.boolean().default(true),
+});
+
+const policySchema = policySchemaBase.superRefine((value, context) => {
+  const planStart = Number(value.planStartTime.slice(0, 2)) * 60 + Number(value.planStartTime.slice(3));
+  const planEnd = Number(value.planEndTime.slice(0, 2)) * 60 + Number(value.planEndTime.slice(3));
+  const report = Number(value.reportTime.slice(0, 2)) * 60 + Number(value.reportTime.slice(3));
+  const reminder = Number(value.reminderTime.slice(0, 2)) * 60 + Number(value.reminderTime.slice(3));
+  const backupStart = Number(value.backupStartTime.slice(0, 2)) * 60 + Number(value.backupStartTime.slice(3));
+  const valid = planStart < planEnd && planEnd <= report && (
+    !value.reminderEnabled || (
+      value.sameDayExecution
+        ? report <= reminder && reminder <= backupStart
+        : reminder >= planStart
+          ? report <= reminder
+          : reminder < backupStart
+    )
+  );
+  if (!valid) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["planStartTime"],
+      message: "Thứ tự thời gian không hợp lệ: planStart < planEnd <= report <= reminder/backupStart theo chế độ đã chọn.",
+    });
+  }
 });
 
 function currentWeekRange(now = new Date()) {
@@ -328,6 +353,34 @@ function currentWeekRange(now = new Date()) {
   return dates;
 }
 
+function vietnamDate(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function addLocalDays(dateValue: string, days: number) {
+  const date = new Date(`${dateValue}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function backupWindow(runDate: string, startTime: string, endTime: string) {
+  const start = new Date(`${runDate}T${startTime}:00+07:00`);
+  const startMinutes = Number(startTime.slice(0, 2)) * 60 + Number(startTime.slice(3));
+  const endMinutes = Number(endTime.slice(0, 2)) * 60 + Number(endTime.slice(3));
+  const endDate = endMinutes <= startMinutes ? addLocalDays(runDate, 1) : runDate;
+  return {
+    start,
+    end: new Date(`${endDate}T${endTime}:00+07:00`),
+  };
+}
+
 async function syncPolicyWeek(policyId: string) {
   const policy = await prisma.schedulePolicy.findUnique({
     where: { id: policyId },
@@ -338,34 +391,50 @@ async function syncPolicyWeek(policyId: string) {
   const activeDays = Array.isArray(policy.activeDays) ? policy.activeDays : [];
   const dates = currentWeekRange();
   const dayNames = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
+  const createdDate = vietnamDate(policy.createdAt);
 
   for (let index = 0; index < dates.length; index++) {
     const day = dayNames[index];
-    const runDate = dates[index];
+    const planDate = dates[index];
+    const runDate = policy.sameDayExecution ? planDate : addLocalDays(planDate, 1);
+    const createdBeforeRunDate = planDate < createdDate;
     if (day === "SUN") {
       if (!policy.sundayFullBackup) continue;
-      await syncPolicyBatch(policy, runDate, "FULL");
+      await syncPolicyBatch(
+        policy,
+        planDate,
+        runDate,
+        "FULL",
+        createdBeforeRunDate ? "SKIPPED" : "READY",
+        createdBeforeRunDate ? "Trước thời điểm tạo chính sách" : undefined,
+      );
       continue;
     }
     if (!activeDays.includes(day)) continue;
-    const status =
-      day === "MON" && policy.mondaySkipIncremental
-        ? "SKIPPED"
-        : "READY";
-    await syncPolicyBatch(policy, runDate, "INCREMENTAL", status);
+    const status = createdBeforeRunDate || (day === "MON" && policy.mondaySkipIncremental)
+      ? "SKIPPED"
+      : "READY";
+    const reason = createdBeforeRunDate
+      ? "Trước thời điểm tạo chính sách"
+      : day === "MON" && policy.mondaySkipIncremental
+        ? "Incremental Thứ 2 bị bỏ theo chính sách"
+        : undefined;
+    await syncPolicyBatch(policy, planDate, runDate, "INCREMENTAL", status, reason);
   }
 }
 
 async function syncPolicyBatch(
   policy: any,
+  planDate: string,
   runDate: string,
   backupType: "FULL" | "INCREMENTAL",
   status: "READY" | "SKIPPED" = "READY",
+  skipReason?: string,
 ) {
-  const windowEndTime =
-    backupType === "FULL" && policy.sundayFullDayWindow
-      ? "23:59"
-      : policy.weekdayExecutionEnd;
+  const windowEndTime = backupType === "FULL" && policy.sundayFullDayWindow
+    ? "23:59"
+    : policy.backupEndTime || policy.weekdayExecutionEnd;
+  const window = backupWindow(runDate, policy.backupStartTime, windowEndTime);
   const existing = await prisma.backupBatch.findFirst({
     where: {
       policyId: policy.id,
@@ -378,10 +447,11 @@ async function syncPolicyBatch(
     policyId: policy.id,
     environment: policy.environment,
     runDate: new Date(`${runDate}T00:00:00+07:00`),
+    planDate: new Date(`${planDate}T00:00:00+07:00`),
     backupType,
     status,
-    windowStart: new Date(`${runDate}T00:00:00+07:00`),
-    windowEnd: new Date(`${runDate}T${windowEndTime}:00+07:00`),
+    windowStart: window.start,
+    windowEnd: window.end,
   };
 
   const batch = existing
@@ -418,20 +488,59 @@ async function syncPolicyBatch(
         estimatedBackupMs: estimate?.backupDurationMs ?? 3600000,
         estimatedVerifyMs: estimate?.verifyDurationMs ?? 300000,
         verificationStatus: "PENDING",
-        skipReason: status === "SKIPPED"
-          ? "Incremental Thứ 2 bị bỏ theo chính sách"
-          : null,
+        skipReason: status === "SKIPPED" ? (skipReason || "Bỏ qua theo chính sách") : null,
       },
       update: {
         backupType,
         status: status === "SKIPPED" ? "SKIPPED" : "QUEUED",
         estimatedBackupMs: estimate?.backupDurationMs ?? 3600000,
         estimatedVerifyMs: estimate?.verifyDurationMs ?? 300000,
-        skipReason: status === "SKIPPED"
-          ? "Incremental Thứ 2 bị bỏ theo chính sách"
-          : null,
+        skipReason: status === "SKIPPED" ? (skipReason || "Bỏ qua theo chính sách") : null,
       },
     });
+  }
+
+  if (status === "SKIPPED") {
+    await prisma.backupJob.updateMany({
+      where: { batchId: batch.id, status: { in: ["QUEUED", "RUNNING"] } },
+      data: {
+        status: "SKIPPED",
+        verificationStatus: "SKIPPED",
+        currentStep: skipReason || "Bỏ qua theo chính sách",
+        finishedAt: new Date(),
+      },
+    });
+  }
+
+  if (status !== "SKIPPED" && planDate === vietnamDate()) {
+    for (const link of policy.databaseLinks) {
+      const estimate = await prisma.backupDurationEstimate.findUnique({
+        where: { databaseId_backupType: { databaseId: link.databaseId, backupType } },
+      });
+      await prisma.backupJob.upsert({
+        where: { batchId_databaseId: { batchId: batch.id, databaseId: link.databaseId } },
+        create: {
+          databaseId: link.databaseId,
+          batchId: batch.id,
+          runDate: batch.runDate,
+          windowStart: batch.windowStart,
+          windowEnd: batch.windowEnd,
+          backupType,
+          status: "PENDING",
+          scheduledAt: batch.windowStart,
+          estimatedDumpMs: estimate?.estimatedDumpMs ?? estimate?.backupDurationMs,
+          estimatedChecksumMs: estimate?.estimatedChecksumMs ?? 0,
+          estimatedVerifyMs: estimate?.estimatedVerifyMs ?? estimate?.verifyDurationMs,
+          estimatedUploadMs: estimate?.estimatedUploadMs ?? 0,
+          estimatedTotalMs: estimate?.estimatedTotalMs ?? ((estimate?.backupDurationMs || 0) + (estimate?.verifyDurationMs || 0)),
+          estimatedMinMs: estimate?.estimatedMinMs,
+          estimatedMaxMs: estimate?.estimatedMaxMs,
+          estimateConfidence: estimate?.confidence,
+          estimateSource: estimate?.source,
+        },
+        update: {},
+      });
+    }
   }
 }
 
@@ -518,6 +627,7 @@ configRouter.post("/schedule-policies", async (req, res, next) => {
         weekdayExecutionEnd: data.backupEndTime,
         backupStartTime: data.backupStartTime,
         backupEndTime: data.backupEndTime,
+        sameDayExecution: data.sameDayExecution,
         sundayExecutionEnd: data.sundayFullDayWindow ? "23:59" : data.backupEndTime,
         sundayFullBackup: data.sundayFullBackup,
         sundayFullDayWindow: data.sundayFullDayWindow,
@@ -553,7 +663,7 @@ configRouter.post("/schedule-policies", async (req, res, next) => {
 
 configRouter.patch("/schedule-policies/:id", async (req, res, next) => {
   try {
-    const data = policySchema.partial().parse(req.body);
+    const data = policySchemaBase.partial().parse(req.body);
     const oldRow = await prisma.schedulePolicy.findUnique({ where: { id: req.params.id } });
     if (!oldRow) return res.status(404).json({ message: "Schedule policy not found" });
     await assertConfigMutationAllowed(data.environment || oldRow.environment);
@@ -609,6 +719,7 @@ configRouter.patch("/schedule-policies/:id", async (req, res, next) => {
               ? { weekdayExecutionEnd: data.weekdayExecutionEnd }
               : {}),
           ...(data.backupStartTime !== undefined ? { backupStartTime: data.backupStartTime } : {}),
+          ...(data.sameDayExecution !== undefined ? { sameDayExecution: data.sameDayExecution } : {}),
           ...(data.sundayFullBackup !== undefined ? {
             sundayFullBackup: data.sundayFullBackup,
             mondaySkipIncremental: data.sundayFullBackup,
@@ -885,9 +996,21 @@ configRouter.patch("/backup-batches/:id", async (req, res, next) => {
           ? { status: "SKIPPED", skipReason: data.reason ?? "Skipped by Dashboard override" }
           : { status: "QUEUED", skipReason: null },
       });
-      await prisma.backupJob.deleteMany({
-        where: { batchId: oldRow.id, status: "QUEUED" },
-      });
+      if (data.status === "SKIPPED") {
+        await prisma.backupJob.updateMany({
+          where: { batchId: oldRow.id, status: { in: ["QUEUED", "RUNNING"] } },
+          data: {
+            status: "SKIPPED",
+            verificationStatus: "SKIPPED",
+            currentStep: data.reason ?? "Bỏ qua theo ghi đè thủ công",
+            finishedAt: new Date(),
+          },
+        });
+      } else {
+        await prisma.backupJob.deleteMany({
+          where: { batchId: oldRow.id, status: "QUEUED" },
+        });
+      }
     }
 
     await writeConfigAudit({
