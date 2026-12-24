@@ -1,0 +1,29 @@
+{
+  "environment": "UAT",
+  "run_date": "2026-12-22T17:00:00.000Z",
+  "backup_type": "INCREMENTAL",
+  "status": "RUNNING",
+  "window_start": "2026-12-23T17:00:00.000Z",
+  "window_end": "2026-12-24T05:00:00.000Z",
+  "items": [
+    {
+      "database_name": "srm_mongo_demo",
+      "environment": "UAT",
+      "backup_type": "INCREMENTAL",
+      "target_date": "2026-12-22T17:00:00.000Z",
+      "storage_bucket": null,
+      "estimated_backup": "3m",
+      "estimated_verify": "3m"
+    },
+    {
+      "database_name": "srm_mysql_demo",
+      "environment": "UAT",
+      "backup_type": "INCREMENTAL",
+      "target_date": "2026-12-22T17:00:00.000Z",
+      "storage_bucket": null,
+      "estimated_backup": "3m",
+      "estimated_verify": "3m"
+    }
+  ],
+  "total_estimated": "12m"
+}

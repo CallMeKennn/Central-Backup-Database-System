@@ -42,6 +42,29 @@ function normalizeTime(value: FormDataEntryValue | null, fallback: string) {
   return value;
 }
 
+function timeToMinutes(time: string) {
+  const [hours, minutes] = String(time || "00:00").split(":").map(Number);
+  return hours * 60 + minutes;
+}
+
+function rangesOverlap(startA: number, endA: number, startB: number, endB: number) {
+  if (startA <= endA) {
+    return startB <= endB
+      ? startA < endB && startB < endA
+      : startA < endB || startB < endA;
+  }
+  return startA < endB || startB < endA;
+}
+
+function backupRangeWarning(startTime: string, endTime: string) {
+  const start = timeToMinutes(startTime);
+  const end = timeToMinutes(endTime);
+  const overlaps = rangesOverlap(start, end, 7 * 60 + 30, 17 * 60 + 30);
+  return overlaps
+    ? "Khoảng backup giao với khung giờ 07:30–17:30. Backup có thể ảnh hưởng giờ làm việc."
+    : "";
+}
+
 function DatabaseMultiSelect({
   databases,
   value,
@@ -153,6 +176,8 @@ export function Configuration() {
   const [policyName, setPolicyName] = useState("");
   const [reminderEnabled, setReminderEnabled] = useState(true);
   const [sundayFullBackup, setSundayFullBackup] = useState(true);
+  const [backupStartTime, setBackupStartTime] = useState("23:00");
+  const [backupEndTime, setBackupEndTime] = useState("07:00");
   const [selectedPolicyId, setSelectedPolicyId] = useState("");
   const storageFormRef = useRef<HTMLFormElement>(null);
   const workerFormRef = useRef<HTMLFormElement>(null);
@@ -247,6 +272,13 @@ export function Configuration() {
   async function createPolicy(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     resetNotice();
+    const overlapWarning = backupRangeWarning(backupStartTime, backupEndTime);
+    if (
+      overlapWarning &&
+      !window.confirm(`${overlapWarning}\nBạn có chắc chắn muốn lưu chính sách này?`)
+    ) {
+      return;
+    }
     if (policyDatabaseIds.length === 0) {
       setError("Vui lòng chọn ít nhất một Database.");
       return;
@@ -276,7 +308,9 @@ export function Configuration() {
         reminderTime: reminderEnabled
           ? normalizeTime(form.get("reminderTime"), "23:00")
           : "23:00",
-        weekdayExecutionEnd: normalizeTime(form.get("weekdayExecutionEnd"), "07:00"),
+        weekdayExecutionEnd: normalizeTime(backupEndTime, "07:00"),
+        backupStartTime: normalizeTime(backupStartTime, "23:00"),
+        backupEndTime: normalizeTime(backupEndTime, "07:00"),
         sundayFullBackup,
         sundayFullDayWindow: true,
         timezone: "Asia/Ho_Chi_Minh",
@@ -288,6 +322,8 @@ export function Configuration() {
       setPolicyDatabaseIds([]);
       setReminderEnabled(true);
       setSundayFullBackup(true);
+      setBackupStartTime("23:00");
+      setBackupEndTime("07:00");
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Tạo chính sách lịch thất bại");
@@ -549,16 +585,42 @@ export function Configuration() {
                     <input name="reminderTime" required type="time" defaultValue="23:00" className={inputClass} />
                   </label>
                 )}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
                 <label className="grid gap-1 text-xs font-medium text-slate-700">
-                  Kết thúc backup ngày thường
-                  <input name="weekdayExecutionEnd" required type="time" defaultValue="07:00" className={inputClass} />
+                  Giờ bắt đầu backup
+                  <input
+                    name="backupStartTime"
+                    required
+                    type="time"
+                    value={backupStartTime}
+                    onChange={(e) => setBackupStartTime(e.target.value)}
+                    className={inputClass}
+                  />
+                </label>
+                <label className="grid gap-1 text-xs font-medium text-slate-700">
+                  Giờ kết thúc backup
+                  <input
+                    name="backupEndTime"
+                    required
+                    type="time"
+                    value={backupEndTime}
+                    onChange={(e) => setBackupEndTime(e.target.value)}
+                    className={inputClass}
+                  />
                 </label>
               </div>
+              {backupRangeWarning(backupStartTime, backupEndTime) && (
+                <div className="flex items-start gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
+                  <span aria-hidden="true">⚠</span>
+                  <span>{backupRangeWarning(backupStartTime, backupEndTime)}</span>
+                </div>
+              )}
               <button type="submit" className={primaryButton}>Tạo chính sách</button>
             </form>
             <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
               <table className="w-full text-left text-xs">
-                <thead><tr>{["Tên chính sách","Môi trường","Database","Ngày Incremental","Khung kế hoạch","Gửi plan","Nhắc trước backup","Kết thúc backup","Trạng thái","Thao tác"].map((h)=><th key={h} className="px-3 py-3 whitespace-nowrap">{h}</th>)}</tr></thead>
+                <thead><tr>{["Tên chính sách","Môi trường","Database","Ngày Incremental","Khung kế hoạch","Gửi plan","Nhắc trước backup","Khoảng backup","Trạng thái","Thao tác"].map((h)=><th key={h} className="px-3 py-3 whitespace-nowrap">{h}</th>)}</tr></thead>
                 <tbody>{envPolicies.map((row)=><tr key={row.id} className="border-t">
                   <td className="px-3 py-3">{row.name}</td>
                   <td className="px-3 py-3">{row.environment}</td>
@@ -570,7 +632,9 @@ export function Configuration() {
                     <span className="block text-[10px] text-slate-400">Thứ 7: {row.saturdayReportTime || "11:00"}</span>
                   </td>
                   <td className="px-3 py-3 whitespace-nowrap">{row.reminderEnabled ? (row.reminderTime || "23:00") : "Tắt"}</td>
-                  <td className="px-3 py-3 whitespace-nowrap">{row.weekdayExecutionEnd || "07:00"}</td>
+                  <td className="px-3 py-3 whitespace-nowrap">
+                    {row.backupStartTime || "23:00"}–{row.backupEndTime || row.weekdayExecutionEnd || "07:00"}
+                  </td>
                   <td className="px-3 py-3">{row.isEnabled ? "Đang bật" : "Đang tắt"}</td>
                   <td className="px-3 py-3 whitespace-nowrap">
                     <button type="button" className={`${editButton} mr-2`} onClick={() => setModal({ type: "policy", row })}>Sửa</button>
@@ -610,7 +674,7 @@ export function Configuration() {
                     <span>Báo cáo thường: <b>{policy.reportTime}</b></span>
                     <span>Báo cáo Thứ 7: <b>{policy.saturdayReportTime}</b></span>
                     <span>Nhắc trước: <b>{policy.reminderEnabled ? policy.reminderTime : "Tắt"}</b></span>
-                    <span>Kết thúc thường: <b>{policy.weekdayExecutionEnd}</b></span>
+                    <span>Khoảng backup: <b>{policy.backupStartTime || "23:00"}–{policy.backupEndTime || policy.weekdayExecutionEnd || "07:00"}</b></span>
                     <span>Full Chủ nhật: <b>{policy.sundayFullBackup ? "Có" : "Không"}</b></span>
                     <span>Cả ngày Chủ nhật: <b>{policy.sundayFullDayWindow ? "Có" : "Không"}</b></span>
                     <span>Ngày Incremental: <b>{policy.activeDays?.join(", ")}</b></span>
@@ -776,10 +840,19 @@ function PolicyEditModal({ row, databases, onSubmit }: { row: any; databases: an
   );
   const [editReminderEnabled, setEditReminderEnabled] = useState(row.reminderEnabled !== false);
   const [editSundayFull, setEditSundayFull] = useState(row.sundayFullBackup !== false);
+  const [editBackupStart, setEditBackupStart] = useState(row.backupStartTime || "23:00");
+  const [editBackupEnd, setEditBackupEnd] = useState(row.backupEndTime || row.weekdayExecutionEnd || "07:00");
   return (
     <form className="grid gap-3" onSubmit={(e) => {
       e.preventDefault();
       if (days.length === 0 || databaseIds.length === 0) return;
+      const overlapWarning = backupRangeWarning(editBackupStart, editBackupEnd);
+      if (
+        overlapWarning &&
+        !window.confirm(`${overlapWarning}\nBạn có chắc chắn muốn lưu chính sách này?`)
+      ) {
+        return;
+      }
       const form = new FormData(e.currentTarget);
       void onSubmit({
         name: form.get("name"),
@@ -801,7 +874,9 @@ function PolicyEditModal({ row, databases, onSubmit }: { row: any; databases: an
         saturdayPlanEndTime: editSundayFull
           ? normalizeTime(form.get("saturdayPlanEndTime"), "10:00")
           : "10:00",
-        weekdayExecutionEnd: normalizeTime(form.get("weekdayExecutionEnd"), "07:00"),
+        weekdayExecutionEnd: normalizeTime(editBackupEnd, "07:00"),
+        backupStartTime: normalizeTime(editBackupStart, "23:00"),
+        backupEndTime: normalizeTime(editBackupEnd, "07:00"),
         sundayFullBackup: editSundayFull,
         sundayFullDayWindow: true,
         isEnabled: form.get("isEnabled") === "on",
@@ -853,15 +928,28 @@ function PolicyEditModal({ row, databases, onSubmit }: { row: any; databases: an
             <input name="reminderTime" required type="time" defaultValue={row.reminderTime || "23:00"} className={inputClass} />
           </label>
         )}
-        <label className="grid gap-1 text-xs font-medium text-slate-700">Kết thúc backup ngày thường
-          <input name="weekdayExecutionEnd" required type="time" defaultValue={row.weekdayExecutionEnd || "07:00"} className={inputClass} />
-        </label>
       </div>
       <label className="text-xs"><input type="checkbox" checked={editReminderEnabled} onChange={(e) => setEditReminderEnabled(e.target.checked)} /> Bật nhắc trước backup</label>
       <label className="text-xs"><input type="checkbox" checked={editSundayFull} onChange={(e) => {
         setEditSundayFull(e.target.checked);
         if (e.target.checked) setDays((current) => current.filter((day) => day !== "MON"));
       }} /> Backup Full Chủ nhật</label>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="grid gap-1 text-xs font-medium text-slate-700">
+          Giờ bắt đầu backup
+          <input type="time" required value={editBackupStart} onChange={(e) => setEditBackupStart(e.target.value)} className={inputClass} />
+        </label>
+        <label className="grid gap-1 text-xs font-medium text-slate-700">
+          Giờ kết thúc backup
+          <input type="time" required value={editBackupEnd} onChange={(e) => setEditBackupEnd(e.target.value)} className={inputClass} />
+        </label>
+      </div>
+      {backupRangeWarning(editBackupStart, editBackupEnd) && (
+        <div className="flex items-start gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
+          <span aria-hidden="true">⚠</span>
+          <span>{backupRangeWarning(editBackupStart, editBackupEnd)}</span>
+        </div>
+      )}
       <label className="text-xs"><input name="isEnabled" type="checkbox" defaultChecked={row.isEnabled} /> Chính sách đang bật</label>
       <button type="submit" className={primaryButton} disabled={days.length === 0 || databaseIds.length === 0}>Lưu thay đổi</button>
     </form>

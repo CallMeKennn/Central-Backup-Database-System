@@ -251,8 +251,8 @@ app.post("/internal/telegram/resend", async (request, reply) => {
         verification_status: item.verification_status,
         actual_duration: item.actual_duration_ms
           ? `${Math.ceil(Number(item.actual_duration_ms) / 60000)}m`
-          : "N/A",
-        storage_bucket: item.storage_bucket,
+          : "—",
+        storage_bucket: item.storage_bucket || "—",
       }));
       payload = {
         environment: batch.environment,

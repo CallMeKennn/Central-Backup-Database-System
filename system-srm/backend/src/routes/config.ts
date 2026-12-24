@@ -292,6 +292,8 @@ const policySchema = z.object({
   reminderEnabled: z.boolean().default(true),
   reminderTime: normalizedTime("23:00"),
   weekdayExecutionEnd: normalizedTime("07:00"),
+  backupStartTime: normalizedTime("23:00"),
+  backupEndTime: normalizedTime("07:00"),
   sundayFullBackup: z.boolean().default(true),
   sundayFullDayWindow: z.boolean().default(true),
   timezone: z.literal("Asia/Ho_Chi_Minh").default("Asia/Ho_Chi_Minh"),
@@ -513,8 +515,10 @@ configRouter.post("/schedule-policies", async (req, res, next) => {
         reminderTime: data.reminderTime,
         saturdayPlanEndTime: data.saturdayPlanEndTime,
         saturdayReportTime: data.saturdayReportTime,
-        weekdayExecutionEnd: data.weekdayExecutionEnd,
-        sundayExecutionEnd: data.sundayFullDayWindow ? "23:59" : data.weekdayExecutionEnd,
+        weekdayExecutionEnd: data.backupEndTime,
+        backupStartTime: data.backupStartTime,
+        backupEndTime: data.backupEndTime,
+        sundayExecutionEnd: data.sundayFullDayWindow ? "23:59" : data.backupEndTime,
         sundayFullBackup: data.sundayFullBackup,
         sundayFullDayWindow: data.sundayFullDayWindow,
         reminderEnabled: data.reminderEnabled,
@@ -596,14 +600,24 @@ configRouter.patch("/schedule-policies/:id", async (req, res, next) => {
           ...(data.reminderTime !== undefined ? { reminderTime: data.reminderTime } : {}),
           ...(data.saturdayPlanEndTime !== undefined ? { saturdayPlanEndTime: data.saturdayPlanEndTime } : {}),
           ...(data.saturdayReportTime !== undefined ? { saturdayReportTime: data.saturdayReportTime } : {}),
-          ...(data.weekdayExecutionEnd !== undefined ? { weekdayExecutionEnd: data.weekdayExecutionEnd } : {}),
+          ...(data.backupEndTime !== undefined
+            ? {
+                backupEndTime: data.backupEndTime,
+                weekdayExecutionEnd: data.backupEndTime,
+              }
+            : data.weekdayExecutionEnd !== undefined
+              ? { weekdayExecutionEnd: data.weekdayExecutionEnd }
+              : {}),
+          ...(data.backupStartTime !== undefined ? { backupStartTime: data.backupStartTime } : {}),
           ...(data.sundayFullBackup !== undefined ? {
             sundayFullBackup: data.sundayFullBackup,
             mondaySkipIncremental: data.sundayFullBackup,
           } : {}),
           ...(data.sundayFullDayWindow !== undefined ? {
             sundayFullDayWindow: data.sundayFullDayWindow,
-            sundayExecutionEnd: data.sundayFullDayWindow ? "23:59" : (data.weekdayExecutionEnd || oldRow.weekdayExecutionEnd),
+            sundayExecutionEnd: data.sundayFullDayWindow
+              ? "23:59"
+              : (data.backupEndTime || data.weekdayExecutionEnd || oldRow.backupEndTime || oldRow.weekdayExecutionEnd),
           } : {}),
           ...(data.reminderEnabled !== undefined ? { reminderEnabled: data.reminderEnabled } : {}),
           ...(data.isEnabled !== undefined ? { isEnabled: data.isEnabled } : {}),

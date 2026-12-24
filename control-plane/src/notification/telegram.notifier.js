@@ -215,15 +215,57 @@ export async function sendDailySummaryTelegram({
   items,
   backupType,
 }) {
+  const toVietnameseDate = (value) => {
+    const dateText = String(value || "").slice(0, 10);
+    const date = new Date(`${dateText}T12:00:00+07:00`);
+    if (Number.isNaN(date.getTime())) return "—";
+    const dayNames = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
+    const dayName = dayNames[date.getUTCDay()];
+    const formatter = new Intl.DateTimeFormat("vi-VN", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+    });
+    return `${dayNames[dayName]}, ${formatter.format(date).replace(/\//g, "/")}`;
+  };
+
+  const statusVietnamese = (status) => {
+    const normalized = String(status || "").toUpperCase();
+    const labels = {
+      SUCCESS: "Thành công",
+      FAILED: "Thất bại",
+      SKIPPED: "Bỏ qua",
+      RUNNING: "Đang chạy",
+      READY: "Sẵn sàng",
+      PENDING: "Chờ xử lý",
+      COMPLETED: "Hoàn thành",
+      PASSED: "Đạt",
+    };
+    return labels[normalized] || "—";
+  };
+
   const lines = [
-    `📊 <b>DAILY BACKUP SUMMARY — ${String(environment).toUpperCase()}</b>`,
-    `• Run date: <code>${escapeHtml(runDate)}</code>`,
-    `• Backup type: <b>${escapeHtml(backupType)}</b>`,
+    `📊 <b>TỔNG KẾT BACKUP HÀNG NGÀY</b>`,
+    `• Ngày: <b>${escapeHtml(toVietnameseDate(runDate))}</b>`,
+    `• Môi trường: <b>${escapeHtml(String(environment || "—").toUpperCase())}</b>`,
+    `• Loại backup: <b>${escapeHtml(backupType || "—")}</b>`,
+    ``,
   ];
 
   for (const item of items) {
+    const databaseName = String(item.database_name || "").trim() || "—";
+    const backupStatus = statusVietnamese(item.status);
+    const verifyStatus = statusVietnamese(item.verification_status);
+    const duration = String(item.actual_duration || "").trim() || "—";
+    const storage = String(item.storage_bucket || "").trim() || "—";
     lines.push(
-      `• <code>${escapeHtml(item.database_name)}</code>: <b>${escapeHtml(item.status)}</b> | Verify: ${escapeHtml(item.verification_status)} | Duration: ${escapeHtml(item.actual_duration || "N/A")} | Storage: <code>${escapeHtml(item.storage_bucket || "-")}</code>`,
+      `• <code>${escapeHtml(databaseName)}</code>`,
+      `  ├─ Backup: <b>${escapeHtml(backupStatus)}</b>`,
+      `  ├─ Verify: <b>${escapeHtml(verifyStatus)}</b>`,
+      `  ├─ Thời lượng: <b>${escapeHtml(duration)}</b>`,
+      `  └─ Lưu trữ: <code>${escapeHtml(storage)}</code>`,
+      ``,
     );
   }
 

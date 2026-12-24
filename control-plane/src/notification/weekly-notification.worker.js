@@ -379,8 +379,8 @@ async function sendDailySummaries(now, policy) {
       verification_status: item.verification_status,
       actual_duration: item.actual_duration_ms
         ? formatDuration(item.actual_duration_ms)
-        : "N/A",
-      storage_bucket: item.storage_bucket,
+        : "—",
+      storage_bucket: item.storage_bucket || "—",
     }));
     const payload = {
       environment: batch.environment,

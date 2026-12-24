@@ -1,0 +1,18 @@
+{
+  "message_id": "backup-job-batch-e30f13ef-d419-4237-baac-9d818a116a9e",
+  "message_type": "BACKUP_JOB_REQUESTED",
+  "schema_version": 1,
+  "job": {
+    "id": "batch-e30f13ef-d419-4237-baac-9d818a116a9e",
+    "connection_id": "cmxn32w6x0002v6ac3622to1l",
+    "plan_id": null,
+    "batch_id": "32f5c30b-16b2-47dd-aa84-7b71d0d933a7",
+    "run_date": "2026-12-22",
+    "window_start": "2026-12-23T17:00:00.000Z",
+    "window_end": "2026-12-24T05:00:00.000Z",
+    "backup_type": "INCREMENTAL",
+    "trigger_type": "SCHEDULED",
+    "scheduled_at": "2026-12-23T17:00:00.000Z"
+  },
+  "created_at": "2026-12-24T03:55:26.807Z"
+}

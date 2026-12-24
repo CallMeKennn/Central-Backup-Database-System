@@ -271,3 +271,52 @@ Yêu cầu chung
 - Giữ cơ chế xóa file tạm và DB tạm khi lỗi.
 - Viết test cho estimator, bộ lọc MySQL (có dữ liệu tiếng Việt, emoji, ranh giới chunk), và kiểm tra rằng bản FAILED hoặc VERIFY_ERROR không bao giờ được upload.
 - Làm từng bước, sau mỗi bước báo cáo thay đổi và số đo trước/sau.
+
+## Task 8
+Cập nhật 2 phần sau:
+1. Form Chính sách: thêm range thời gian backup (backupStartTime -> backupEndTime). Nếu khoảng này giao với 07:30-17:30 (xử lý cả trường hợp qua đêm), hiển thị cảnh báo đỏ kèm icon warning và yêu cầu xác nhận trước khi submit.
+2. Telegram notifier (weekly-notification.worker.js / telegram.notifier.js): đổi format DAILY BACKUP SUMMARY sang tiếng Việt dùng HTML (parse_mode: "HTML"), định dạng ngày theo Asia/Ho_Chi_Minh (VD: CN, 20/12/2026), tách từng DB thành cây dòng (Backup, Verify, Thời lượng, Lưu trữ) và thay N/A / "-" bằng "—".
+
+## Task 9
+Hãy đọc codebase hiện tại của `system-srm` (frontend trang/tab Lịch tuần, trang Job backup, API client, và backend routes/services/workers liên quan đến `schedule_policies`, `backup_batches`, `backup_jobs`, `backup_duration_estimates`, `telegram.notifier.js`, `weekly-notification.worker.js`) và sửa toàn diện các vấn đề sau:
+
+### 1. Logic `SKIP` cho các ngày trước ngày tạo chính sách
+- Khi tạo chính sách mới vào giữa tuần (ví dụ: Thứ 5, `24/12/2026`), các job/batch của những ngày **trước ngày tạo** trong tuần đó (Thứ 2, Thứ 3, Thứ 4) phải được đánh dấu `SKIPPED` (lý do rõ ràng, VD: `Trước thời điểm tạo chính sách`) và **không** được dispatch/chạy lại.
+- Ở bảng **Ước lượng thời gian**, các bản ghi thuộc ngày trước ngày tạo hiển thị trạng thái `SKIPPED` (badge tiếng Việt tương ứng).
+
+### 2. Việt hóa & styling badge cho cột "Nguồn" (cả 2 bảng)
+- Ở cả **Ước lượng thời gian** và **Batch backup trong tuần**, đổi giá trị cột **Nguồn** sang tiếng Việt:
+  - `FULL` / `Full` → `Toàn phần` (hoặc `Full`)
+  - `INCREMENTAL` / `Incremental` → `Gia tăng` (hoặc `Incremental`)
+- Áp dụng badge CSS rõ ràng cho từng loại: `background-color`, `padding`, `border`, `border-radius`, màu chữ tương phản (đồng bộ với badge `Môi trường` và `Trạng thái`).
+
+### 3. Sửa bảng "Batch backup trong tuần"
+- **Dải ngày hiển thị:** Chuyển từ `CN tuần trước → T7 tuần này` sang **`T2 tuần này → CN tuần này`** (theo múi giờ `Asia/Ho_Chi_Minh`).
+- **Đổi tên & chức năng nút ở cột Thao tác:**
+  - `Gửi lại báo cáo` → **`Gửi lại Plan backup`**: gửi kế hoạch backup của ngày được chọn vào Telegram.
+  - `Gửi lại tổng kết` → **`Gửi lại báo cáo`**: gửi kết quả backup của ngày được chọn vào Telegram, bao gồm **nội dung dạng bảng** VÀ **file `.PDF` đính kèm**.
+- **Trạng thái enable/disable nút theo mốc thời gian (ví dụ hôm nay là Thứ 5, chưa tới giờ backup của Thứ 5):**
+  - **Ngày quá khứ (T2, T3, T4):** `Gửi lại Plan backup` = **enable**, `Gửi lại báo cáo` = **enable**, `Skip` = **disable** (vì đã chạy/qua ca).
+  - **Ngày hiện tại (chưa tới giờ backup) & ngày tương lai (T6, T7, CN):** `Gửi lại Plan backup` = **disable**, `Gửi lại báo cáo` = **disable**, `Skip` = **enable**.
+  - *(Nếu batch/ngày đã bị `SKIPPED`, xử lý nút `Skip` an toàn để không skip trùng).*
+- **Đồng bộ `Skip` sang bảng "Ước lượng thời gian":** Khi bấm `Skip` trên một ngày ở **Batch backup trong tuần**, cập nhật trạng thái toàn bộ backup job của ngày đó trong bảng **Ước lượng thời gian** thành `SKIPPED` ngay (cả backend lẫn refetch/sync state UI).
+
+### 4. Thống nhất thời gian dự kiến backup giữa 2 tag
+- Rà soát lý do **Thời gian dự kiến backup** ở trang **Job backup** khác với **Ước lượng thời gian** ở **Lịch tuần** cho cùng 1 job (lệch timezone, lệch nguồn đọc `backup_duration_estimates` vs `backup_jobs`, lệch `backupType` hoặc lệch khoảng thời gian lấy lịch sử).
+- Dùng chung **1 hàm/service tính toán duy nhất** (Single Source of Truth) cho cả 2 màn hình, có log/metadata rõ nguồn estimate (`history` / `policy` / `default`).
+
+### 5. Cột "Thời lượng verify" ở bảng "Ước lượng thời gian"
+- **Mặc định bỏ cột `Thời lượng verify`** khỏi bảng `Ước lượng thời gian` để giảm nhiễu thông tin; nếu backend/UI vẫn giữ dữ liệu verify cho báo cáo/chi tiết thì nêu ngắn gọn lý do giữ lại (ví dụ: phục vụ đối chiếu SLA khôi phục hoặc kiểm tra integrity), còn trên bảng chính ưu tiên gọn.
+
+### 6. Bổ sung "Thời gian bắt đầu backup" vào Thông tin lịch tuần
+- Hiển thị rõ **Thời gian bắt đầu backup** (và khung giờ backup `backupStartTime – backupEndTime` nếu có) trong khối **Thông tin lịch tuần** ở trang `Lịch tuần`, lấy trực tiếp từ `schedule_policies`.
+
+### 7. Kích hoạt đầy đủ các action gửi Telegram theo vòng đời job
+- Kiểm tra và nối đủ các hook/worker gửi thông báo Telegram (kèm guard kiểm tra `chat_id` hợp lệ trước khi gọi API):
+  1. Đến thời gian **gửi Plan backup**.
+  2. Thời điểm **nhắc trước backup** (`reminderTime` khi bật).
+  3. Khi **từng database backup thành công hoặc thất bại**.
+  4. Khi **kết thúc backup** (tổng hợp/báo cáo ngày + xuất PDF khi gửi lại báo cáo).
+
+### 8. Output yêu cầu
+- Liệt kê các file backend/frontend thay đổi, giải thích ngắn gọn nguyên nhân lệch estimate giữa 2 tag, và nêu cách test nhanh cho từng luồng (đặc biệt luồng `Skip` đồng bộ 2 bảng và gửi Telegram có PDF).

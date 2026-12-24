@@ -1,0 +1,3 @@
+ALTER TABLE "schedule_policies"
+  ADD COLUMN IF NOT EXISTS "backup_start_time" TEXT NOT NULL DEFAULT '23:00',
+  ADD COLUMN IF NOT EXISTS "backup_end_time" TEXT NOT NULL DEFAULT '07:00';
